@@ -1,0 +1,168 @@
+import type { OrderSide } from "@siebly/hyperliquid-api";
+
+export interface BaseWebhookPayload {
+  secret?: string;
+  symbol: string;
+  clientOrderId?: string;
+}
+
+export interface MarketOrderPayload extends BaseWebhookPayload {
+  action: "market";
+  side: OrderSide;
+  size: string;
+  reduceOnly?: boolean;
+  maxSlippage?: number;
+  leverage?: number;
+  marginMode?: "cross" | "isolated";
+}
+
+export interface LimitOrderPayload extends BaseWebhookPayload {
+  action: "limit";
+  side: OrderSide;
+  size: string;
+  price: string;
+  postOnly?: boolean;
+  reduceOnly?: boolean;
+  timeInForce?: "GTC" | "IOC";
+  leverage?: number;
+  marginMode?: "cross" | "isolated";
+}
+
+export interface ClosePositionPayload extends BaseWebhookPayload {
+  action: "close";
+  size?: string;
+  maxSlippage?: number;
+}
+
+export interface CancelByCloidPayload extends BaseWebhookPayload {
+  action: "cancel_cloid";
+  clientOrderId: string;
+}
+
+export type WebhookPayload =
+  | MarketOrderPayload
+  | LimitOrderPayload
+  | ClosePositionPayload
+  | CancelByCloidPayload;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsePositiveDecimalString(value: unknown, field: string): string {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return String(value);
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const n = Number(value.trim());
+    if (Number.isFinite(n) && n > 0) return value.trim();
+  }
+  throw new Error(`Field "${field}" must be a positive number.`);
+}
+
+function parseOptionalPositiveNumber(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  throw new Error(`Field "${field}" must be a positive number.`);
+}
+
+function parseOptionalBoolean(value: unknown, field: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "boolean") return value;
+  throw new Error(`Field "${field}" must be a boolean.`);
+}
+
+function parseSide(value: unknown): OrderSide {
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase();
+    if (s === "buy" || s === "long") return "buy";
+    if (s === "sell" || s === "short") return "sell";
+  }
+  throw new Error('Field "side" must be "buy", "sell", "long", or "short".');
+}
+
+function parseMarginMode(value: unknown): "cross" | "isolated" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "cross" || value === "isolated") return value;
+  throw new Error('Field "marginMode" must be "cross" or "isolated".');
+}
+
+export function parseWebhookPayload(raw: unknown): WebhookPayload {
+  if (!isRecord(raw)) {
+    throw new Error("Webhook body must be a JSON object.");
+  }
+
+  const secret = typeof raw.secret === "string" ? raw.secret : undefined;
+  const symbol = typeof raw.symbol === "string" ? raw.symbol.trim().toUpperCase() : "";
+  if (!symbol) {
+    throw new Error('Field "symbol" is required (e.g. "BTC", "ETH", "SOL").');
+  }
+
+  const clientOrderId =
+    typeof raw.clientOrderId === "string" && raw.clientOrderId.trim().length > 0
+      ? raw.clientOrderId.trim()
+      : undefined;
+
+  const action = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
+
+  switch (action) {
+    case "market":
+      return {
+        action: "market",
+        secret,
+        symbol,
+        side: parseSide(raw.side),
+        size: parsePositiveDecimalString(raw.size, "size"),
+        reduceOnly: parseOptionalBoolean(raw.reduceOnly, "reduceOnly"),
+        maxSlippage: parseOptionalPositiveNumber(raw.maxSlippage, "maxSlippage"),
+        leverage: parseOptionalPositiveNumber(raw.leverage, "leverage"),
+        marginMode: parseMarginMode(raw.marginMode),
+        clientOrderId,
+      };
+
+    case "limit": {
+      const tif = raw.timeInForce;
+      if (tif !== undefined && tif !== "GTC" && tif !== "IOC") {
+        throw new Error('Field "timeInForce" must be "GTC" or "IOC".');
+      }
+      return {
+        action: "limit",
+        secret,
+        symbol,
+        side: parseSide(raw.side),
+        size: parsePositiveDecimalString(raw.size, "size"),
+        price: parsePositiveDecimalString(raw.price, "price"),
+        postOnly: parseOptionalBoolean(raw.postOnly, "postOnly"),
+        reduceOnly: parseOptionalBoolean(raw.reduceOnly, "reduceOnly"),
+        timeInForce: tif,
+        leverage: parseOptionalPositiveNumber(raw.leverage, "leverage"),
+        marginMode: parseMarginMode(raw.marginMode),
+        clientOrderId,
+      };
+    }
+
+    case "close":
+      return {
+        action: "close",
+        secret,
+        symbol,
+        size: raw.size !== undefined ? parsePositiveDecimalString(raw.size, "size") : undefined,
+        maxSlippage: parseOptionalPositiveNumber(raw.maxSlippage, "maxSlippage"),
+        clientOrderId,
+      };
+
+    case "cancel_cloid":
+      if (!clientOrderId) {
+        throw new Error('Field "clientOrderId" is required for action "cancel_cloid".');
+      }
+      return {
+        action: "cancel_cloid",
+        secret,
+        symbol,
+        clientOrderId,
+      };
+
+    default:
+      throw new Error('Field "action" must be "market", "limit", "close", or "cancel_cloid".');
+  }
+}
