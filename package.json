@@ -30,5 +30,16 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.8.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harbourlark/tradingview-hyperliquid-webhook.git"
+  },
+  "homepage": "https://github.com/harbourlark/tradingview-hyperliquid-webhook#readme",
+  "bugs": {
+    "url": "https://github.com/harbourlark/tradingview-hyperliquid-webhook/issues"
   }
 }
