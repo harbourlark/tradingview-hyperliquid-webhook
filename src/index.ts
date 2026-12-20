@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
 import { createWebhookServer } from "./server.js";
 
@@ -10,7 +12,11 @@ export { createWebhookServer } from "./server.js";
 function isMainModule(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;
-  return import.meta.url === `file://${entry}` || import.meta.url.endsWith("/dist/index.js");
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
 if (isMainModule()) {
