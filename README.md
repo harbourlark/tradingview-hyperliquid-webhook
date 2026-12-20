@@ -114,7 +114,7 @@ You can also pass the secret via the `X-Webhook-Secret` HTTP header instead of i
 
 - Hyperliquid TypeScript SDK: [@siebly/hyperliquid-api on GitHub](https://github.com/sieblyio/hyperliquid-api)
 - SDK overview: [siebly.io/sdk/hyperliquid/javascript](https://siebly.io/sdk/hyperliquid/javascript)
-- Documentation: [sieblyio.github.io/docs/hyperliquid/](https://sieblyio.github.io/docs/hyperliquid/)
+- Documentation: [docs.siebly.com/hyperliquid/](https://docs.siebly.com/hyperliquid/)
 
 ## Licence
 
