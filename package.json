@@ -41,5 +41,8 @@
   "homepage": "https://github.com/harbourlark/tradingview-hyperliquid-webhook#readme",
   "bugs": {
     "url": "https://github.com/harbourlark/tradingview-hyperliquid-webhook/issues"
+  },
+  "bin": {
+    "tradingview-hyperliquid-webhook": "./dist/index.js"
   }
 }

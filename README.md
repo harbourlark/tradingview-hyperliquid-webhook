@@ -9,6 +9,21 @@ A minimal, self-hosted TypeScript webhook server that receives TradingView alert
 - **Order actions**: supports `market`, `limit`, `close`, and `cancel_cloid` alerts, plus optional `leverage` and `marginMode` (`cross` or `isolated`) updates.
 - **Guardrails**: constant-time shared-secret verification, optional IP allowlisting, and a configurable `MAX_NOTIONAL_USD` order cap.
 
+## Install from npm
+
+Run it straight away with `npx`:
+
+```bash
+WEBHOOK_SECRET=change-me-to-a-long-random-string npx tradingview-hyperliquid-webhook
+```
+
+Or install it globally to get the `tradingview-hyperliquid-webhook` command:
+
+```bash
+npm install -g tradingview-hyperliquid-webhook
+WEBHOOK_SECRET=change-me-to-a-long-random-string tradingview-hyperliquid-webhook
+```
+
 ## Quick start
 
 ```bash
