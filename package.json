@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
     "start": "node dist/index.js",
-    "smoke": "node examples/smoke-webhook.mjs"
+    "smoke": "node examples/smoke-webhook.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "keywords": [
     "hyperliquid",
@@ -20,7 +21,13 @@
     "nodejs",
     "perpetuals",
     "trading-bot",
-    "api"
+    "api",
+    "hyperliquid-api",
+    "hyperliquid-sdk",
+    "hyperliquid-typescript-sdk",
+    "hyperliquid-javascript-sdk",
+    "crypto-exchange-api",
+    "siebly"
   ],
   "license": "MIT",
   "engines": {
@@ -34,13 +41,17 @@
     "typescript": "^5.8.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md"
   ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/harbourlark/tradingview-hyperliquid-webhook.git"
   },
-  "homepage": "https://github.com/harbourlark/tradingview-hyperliquid-webhook#readme",
+  "homepage": "https://docs.siebly.com/hyperliquid/",
   "bugs": {
     "url": "https://github.com/harbourlark/tradingview-hyperliquid-webhook/issues"
   },
