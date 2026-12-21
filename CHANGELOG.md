@@ -1,7 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- Added duplicate-alert idempotency and deduplication (`DEDUPE_WINDOW_MS`, default `60000` ms) keyed by optional `alertId` or canonical SHA-256 payload hash, returning HTTP `409` on duplicates.
+- Added `ALLOWED_COINS` allowlist and `MAX_ORDER_USD` alias for per-order USD notional caps, returning HTTP `422` with machine-readable guardrail codes (`COIN_NOT_ALLOWED`, `MAX_NOTIONAL_EXCEEDED`).
+- Added live L2 order book dry-run simulation via `RestClient.getOrderBook()` in `@siebly/hyperliquid-api`, reporting VWAP fill price, best bid and ask, spread in bps, estimated slippage in bps, notional value, levels consumed, and limit cross-book checks.
+- Added `GET /metrics` endpoint, enriched `GET /health` with version, uptime, and outcome counters, and added optional structured JSONL audit logging via `ALERT_LOG_PATH`.
+- Added unit test suite (`npm test`) covering configuration, schema parsing, deduplication, L2 order book simulation, guardrails, metrics, and JSONL logging.
+
 ## 0.1.0
 
 - Initial release of `tradingview-hyperliquid-webhook`: zero-framework Node.js webhook server routing TradingView `market`, `limit`, `close`, and `cancel_cloid` alerts to Hyperliquid via `@siebly/hyperliquid-api`.
 - Added constant-time `WEBHOOK_SECRET` authentication (`X-Webhook-Secret` header or JSON body), optional `ALLOWED_IPS` filtering, `DRY_RUN` / `HYPERLIQUID_TESTNET` safe defaults, and `MAX_NOTIONAL_USD` guardrail.
-- Added live mainnet dry-run smoke test (`npm run smoke`), full HTTP API and Pine Script reference docs, and `SECURITY.md` / `CONTRIBUTING.md`.
+- Added live mainnet dry-run smoke check (`npm run smoke`), full HTTP API and Pine Script reference docs, and `SECURITY.md` / `CONTRIBUTING.md`.

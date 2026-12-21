@@ -3,12 +3,15 @@ export interface ServerConfig {
   port: number;
   webhookSecret: string;
   allowedIps: string[];
+  allowedCoins: string[];
   privateKey?: string;
   accountAddress?: string;
   testnet: boolean;
   dryRun: boolean;
   maxNotionalUsd: number;
   defaultMaxSlippage: number;
+  dedupeWindowMs: number;
+  alertLogPath?: string;
 }
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
@@ -28,6 +31,13 @@ function parseNumber(value: string | undefined, fallback: number, name: string):
   return parsed;
 }
 
+function parseCsvList(value: string | undefined, uppercase = false): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((item) => (uppercase ? item.trim().toUpperCase() : item.trim()))
+    .filter((item) => item.length > 0);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const webhookSecret = (env.WEBHOOK_SECRET ?? "").trim();
   if (!webhookSecret) {
@@ -43,21 +53,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("HYPERLIQUID_PRIVATE_KEY is required when DRY_RUN=false.");
   }
 
-  const allowedIps = (env.ALLOWED_IPS ?? "")
-    .split(",")
-    .map((ip) => ip.trim())
-    .filter((ip) => ip.length > 0);
+  const maxOrderRaw = env.MAX_ORDER_USD?.trim() ? env.MAX_ORDER_USD : env.MAX_NOTIONAL_USD;
+  const maxOrderName = env.MAX_ORDER_USD?.trim() ? "MAX_ORDER_USD" : "MAX_NOTIONAL_USD";
 
   return {
     host: env.HOST?.trim() || "0.0.0.0",
     port: parseNumber(env.PORT, 3000, "PORT"),
     webhookSecret,
-    allowedIps,
+    allowedIps: parseCsvList(env.ALLOWED_IPS),
+    allowedCoins: parseCsvList(env.ALLOWED_COINS, true),
     privateKey,
     accountAddress,
     testnet,
     dryRun,
-    maxNotionalUsd: parseNumber(env.MAX_NOTIONAL_USD, 500, "MAX_NOTIONAL_USD"),
+    maxNotionalUsd: parseNumber(maxOrderRaw, 500, maxOrderName),
     defaultMaxSlippage: parseNumber(env.DEFAULT_MAX_SLIPPAGE, 0.01, "DEFAULT_MAX_SLIPPAGE"),
+    dedupeWindowMs: parseNumber(env.DEDUPE_WINDOW_MS, 60_000, "DEDUPE_WINDOW_MS"),
+    alertLogPath: env.ALERT_LOG_PATH?.trim() || undefined,
   };
 }

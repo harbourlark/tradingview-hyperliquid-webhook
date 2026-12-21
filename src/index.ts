@@ -2,12 +2,22 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
-import { createWebhookServer } from "./server.js";
+import { createWebhookServer, PACKAGE_VERSION } from "./server.js";
 
+export { simulateOrderBookFill, type OrderBookSimulation } from "./book.js";
 export { loadConfig, type ServerConfig } from "./config.js";
-export { HyperliquidWebhookExecutor, type ExecutionResult } from "./executor.js";
+export { AlertDeduplicator, buildDedupeKey, type DedupeDecision } from "./dedupe.js";
+export {
+  GuardrailError,
+  HyperliquidWebhookExecutor,
+  type ExecutionResult,
+  type GuardrailCode,
+  type HyperliquidRestClientLike,
+} from "./executor.js";
+export { AlertLogger, type AlertLogEntry } from "./logger.js";
+export { ServerMetrics, type AlertCounts, type MetricsSnapshot } from "./metrics.js";
 export { parseWebhookPayload, type WebhookPayload } from "./schema.js";
-export { createWebhookServer } from "./server.js";
+export { createWebhookServer, PACKAGE_VERSION, type WebhookServerDependencies } from "./server.js";
 
 function isMainModule(): boolean {
   const entry = process.argv[1];
@@ -28,11 +38,15 @@ if (isMainModule()) {
       JSON.stringify({
         ts: new Date().toISOString(),
         event: "server_started",
+        version: PACKAGE_VERSION,
         host: config.host,
         port: config.port,
         testnet: config.testnet,
         dryRun: config.dryRun,
         maxNotionalUsd: config.maxNotionalUsd,
+        allowedCoins: config.allowedCoins,
+        dedupeWindowMs: config.dedupeWindowMs,
+        alertLogEnabled: Boolean(config.alertLogPath),
         ipAllowlistEnabled: config.allowedIps.length > 0,
       }),
     );

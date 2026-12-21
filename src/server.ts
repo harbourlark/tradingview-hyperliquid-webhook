@@ -1,10 +1,21 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { getClientIp, isIpAllowed, verifySecret } from "./auth.js";
 import type { ServerConfig } from "./config.js";
-import { HyperliquidWebhookExecutor } from "./executor.js";
+import { AlertDeduplicator } from "./dedupe.js";
+import { GuardrailError, HyperliquidWebhookExecutor } from "./executor.js";
+import { AlertLogger } from "./logger.js";
+import { ServerMetrics } from "./metrics.js";
 import { parseWebhookPayload } from "./schema.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
+export const PACKAGE_VERSION = "1.1.0";
+
+export interface WebhookServerDependencies {
+  executor?: HyperliquidWebhookExecutor;
+  deduplicator?: AlertDeduplicator;
+  metrics?: ServerMetrics;
+  alertLogger?: AlertLogger;
+}
 
 function sendJson(res: ServerResponse, statusCode: number, body: Record<string, unknown>): void {
   const payload = JSON.stringify(body);
@@ -35,8 +46,14 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(raw);
 }
 
-export function createWebhookServer(config: ServerConfig): Server {
-  const executor = new HyperliquidWebhookExecutor(config);
+export function createWebhookServer(
+  config: ServerConfig,
+  deps: WebhookServerDependencies = {},
+): Server {
+  const executor = deps.executor ?? new HyperliquidWebhookExecutor(config);
+  const deduplicator = deps.deduplicator ?? new AlertDeduplicator(config.dedupeWindowMs);
+  const metrics = deps.metrics ?? new ServerMetrics();
+  const alertLogger = deps.alertLogger ?? new AlertLogger(config.alertLogPath);
 
   return createServer(async (req, res) => {
     const url = req.url?.split("?")[0] ?? "/";
@@ -46,15 +63,25 @@ export function createWebhookServer(config: ServerConfig): Server {
         const health = await executor.checkHealth();
         sendJson(res, 200, {
           status: "ok",
+          version: PACKAGE_VERSION,
           dryRun: config.dryRun,
+          uptimeSec: metrics.getUptimeSec(),
+          counts: metrics.getCounts(),
           ...health,
         });
       } catch (err) {
         sendJson(res, 503, {
           status: "error",
+          version: PACKAGE_VERSION,
           error: err instanceof Error ? err.message : String(err),
         });
       }
+      return;
+    }
+
+    if (req.method === "GET" && url === "/metrics") {
+      const snapshot = metrics.snapshot(config, deduplicator.activeCount(), PACKAGE_VERSION);
+      sendJson(res, 200, snapshot as unknown as Record<string, unknown>);
       return;
     }
 
@@ -63,8 +90,18 @@ export function createWebhookServer(config: ServerConfig): Server {
       return;
     }
 
+    metrics.record("received");
+
     const clientIp = getClientIp(req);
     if (!isIpAllowed(clientIp, config.allowedIps)) {
+      metrics.record("authRejected");
+      await alertLogger.log({
+        ts: new Date().toISOString(),
+        event: "webhook_auth_rejected",
+        clientIp,
+        statusCode: 403,
+        error: "IP address not allowed",
+      });
       sendJson(res, 403, { error: "IP address not allowed" });
       return;
     }
@@ -73,9 +110,16 @@ export function createWebhookServer(config: ServerConfig): Server {
     try {
       rawBody = await readJsonBody(req);
     } catch (err) {
-      sendJson(res, 400, {
-        error: err instanceof Error ? err.message : "Invalid JSON body",
+      const message = err instanceof Error ? err.message : "Invalid JSON body";
+      metrics.record("invalidPayload");
+      await alertLogger.log({
+        ts: new Date().toISOString(),
+        event: "webhook_invalid_payload",
+        clientIp,
+        statusCode: 400,
+        error: message,
       });
+      sendJson(res, 400, { error: message });
       return;
     }
 
@@ -83,9 +127,16 @@ export function createWebhookServer(config: ServerConfig): Server {
     try {
       payload = parseWebhookPayload(rawBody);
     } catch (err) {
-      sendJson(res, 400, {
-        error: err instanceof Error ? err.message : "Invalid webhook payload",
+      const message = err instanceof Error ? err.message : "Invalid webhook payload";
+      metrics.record("invalidPayload");
+      await alertLogger.log({
+        ts: new Date().toISOString(),
+        event: "webhook_invalid_payload",
+        clientIp,
+        statusCode: 400,
+        error: message,
       });
+      sendJson(res, 400, { error: message });
       return;
     }
 
@@ -95,37 +146,156 @@ export function createWebhookServer(config: ServerConfig): Server {
         : undefined;
 
     if (!verifySecret(headerSecret ?? payload.secret, config.webhookSecret)) {
+      metrics.record("authRejected");
+      await alertLogger.log({
+        ts: new Date().toISOString(),
+        event: "webhook_auth_rejected",
+        clientIp,
+        statusCode: 401,
+        action: payload.action,
+        symbol: payload.symbol,
+        alertId: payload.alertId,
+        error: "Invalid webhook secret",
+      });
       sendJson(res, 401, { error: "Invalid webhook secret" });
+      return;
+    }
+
+    const dedupeDecision = deduplicator.checkAndClaim(payload);
+    if (!dedupeDecision.allowed) {
+      const error = "Duplicate alert ignored within deduplication window.";
+      metrics.record("duplicateRejected");
+      const ts = new Date().toISOString();
+      console.warn(
+        JSON.stringify({
+          ts,
+          event: "webhook_duplicate",
+          clientIp,
+          action: payload.action,
+          symbol: payload.symbol,
+          alertId: payload.alertId,
+          dedupeKey: dedupeDecision.key,
+          retryAfterMs: dedupeDecision.retryAfterMs,
+        }),
+      );
+      await alertLogger.log({
+        ts,
+        event: "webhook_duplicate",
+        clientIp,
+        statusCode: 409,
+        action: payload.action,
+        symbol: payload.symbol,
+        alertId: payload.alertId,
+        dedupeKey: dedupeDecision.key,
+        error,
+      });
+      sendJson(res, 409, {
+        ok: false,
+        duplicate: true,
+        dedupeKey: dedupeDecision.key,
+        retryAfterMs: dedupeDecision.retryAfterMs,
+        error,
+      });
       return;
     }
 
     try {
       const result = await executor.execute(payload);
+      metrics.record("executed");
+      if (result.dryRun) {
+        metrics.record("dryRunExecuted");
+      }
+      const ts = new Date().toISOString();
       console.log(
         JSON.stringify({
-          ts: new Date().toISOString(),
+          ts,
           event: "webhook_executed",
           clientIp,
           dryRun: result.dryRun,
           network: result.network,
           action: result.action,
           symbol: result.symbol,
+          alertId: result.alertId,
+          dedupeKey: dedupeDecision.key,
           estimatedNotionalUsd: result.estimatedNotionalUsd,
+          vwapFillPrice: result.orderBookSimulation?.vwapFillPrice,
+          spreadBps: result.orderBookSimulation?.spreadBps,
+          estimatedSlippageBps: result.orderBookSimulation?.estimatedSlippageBps,
         }),
       );
-      sendJson(res, 200, { ok: true, result });
+      await alertLogger.log({
+        ts,
+        event: "webhook_executed",
+        clientIp,
+        statusCode: 200,
+        action: result.action,
+        symbol: result.symbol,
+        alertId: result.alertId,
+        dedupeKey: dedupeDecision.key,
+        dryRun: result.dryRun,
+        network: result.network,
+        estimatedNotionalUsd: result.estimatedNotionalUsd,
+        vwapFillPrice: result.orderBookSimulation?.vwapFillPrice,
+        spreadBps: result.orderBookSimulation?.spreadBps,
+        estimatedSlippageBps: result.orderBookSimulation?.estimatedSlippageBps,
+      });
+      sendJson(res, 200, { ok: true, dedupeKey: dedupeDecision.key, result });
     } catch (err) {
+      deduplicator.release(dedupeDecision.key);
+      const ts = new Date().toISOString();
+
+      if (err instanceof GuardrailError) {
+        metrics.record("guardrailRejected");
+        console.warn(
+          JSON.stringify({
+            ts,
+            event: "webhook_guardrail_rejected",
+            clientIp,
+            action: payload.action,
+            symbol: payload.symbol,
+            alertId: payload.alertId,
+            code: err.code,
+            error: err.message,
+          }),
+        );
+        await alertLogger.log({
+          ts,
+          event: "webhook_guardrail_rejected",
+          clientIp,
+          statusCode: err.statusCode,
+          action: payload.action,
+          symbol: payload.symbol,
+          alertId: payload.alertId,
+          code: err.code,
+          error: err.message,
+        });
+        sendJson(res, err.statusCode, { ok: false, code: err.code, error: err.message });
+        return;
+      }
+
       const message = err instanceof Error ? err.message : String(err);
+      metrics.record("failed");
       console.error(
         JSON.stringify({
-          ts: new Date().toISOString(),
+          ts,
           event: "webhook_failed",
           clientIp,
           action: payload.action,
           symbol: payload.symbol,
+          alertId: payload.alertId,
           error: message,
         }),
       );
+      await alertLogger.log({
+        ts,
+        event: "webhook_failed",
+        clientIp,
+        statusCode: 500,
+        action: payload.action,
+        symbol: payload.symbol,
+        alertId: payload.alertId,
+        error: message,
+      });
       sendJson(res, 500, { ok: false, error: message });
     }
   });

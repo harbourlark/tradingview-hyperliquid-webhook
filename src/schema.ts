@@ -2,6 +2,7 @@ import type { OrderSide } from "@siebly/hyperliquid-api";
 
 export interface BaseWebhookPayload {
   secret?: string;
+  alertId?: string;
   symbol: string;
   clientOrderId?: string;
 }
@@ -72,6 +73,12 @@ function parseOptionalBoolean(value: unknown, field: string): boolean | undefine
   throw new Error(`Field "${field}" must be a boolean.`);
 }
 
+function parseOptionalNonEmptyString(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  throw new Error(`Field "${field}" must be a non-empty string.`);
+}
+
 function parseSide(value: unknown): OrderSide {
   if (typeof value === "string") {
     const s = value.trim().toLowerCase();
@@ -93,6 +100,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
   }
 
   const secret = typeof raw.secret === "string" ? raw.secret : undefined;
+  const alertId = parseOptionalNonEmptyString(raw.alertId, "alertId");
   const symbol = typeof raw.symbol === "string" ? raw.symbol.trim().toUpperCase() : "";
   if (!symbol) {
     throw new Error('Field "symbol" is required (e.g. "BTC", "ETH", "SOL").');
@@ -110,6 +118,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
       return {
         action: "market",
         secret,
+        alertId,
         symbol,
         side: parseSide(raw.side),
         size: parsePositiveDecimalString(raw.size, "size"),
@@ -128,6 +137,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
       return {
         action: "limit",
         secret,
+        alertId,
         symbol,
         side: parseSide(raw.side),
         size: parsePositiveDecimalString(raw.size, "size"),
@@ -145,6 +155,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
       return {
         action: "close",
         secret,
+        alertId,
         symbol,
         size: raw.size !== undefined ? parsePositiveDecimalString(raw.size, "size") : undefined,
         maxSlippage: parseOptionalPositiveNumber(raw.maxSlippage, "maxSlippage"),
@@ -158,6 +169,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
       return {
         action: "cancel_cloid",
         secret,
+        alertId,
         symbol,
         clientOrderId,
       };
