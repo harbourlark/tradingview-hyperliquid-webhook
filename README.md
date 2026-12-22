@@ -372,13 +372,13 @@ Built on the [Siebly](https://siebly.com) TypeScript crypto exchange SDK suite (
 | Exchange | npm package | GitHub | SDK Docs |
 | --- | --- | --- | --- |
 | Hyperliquid | `@siebly/hyperliquid-api` | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) | [Hyperliquid API SDK documentation](https://docs.siebly.com/hyperliquid/) |
-| Binance | `binance` | [tiagosiebler/binance](https://github.com/tiagosiebler/binance) | [Binance API SDK documentation](https://docs.siebly.com/binance/) |
-| Bybit | `bybit-api` | [tiagosiebler/bybit-api](https://github.com/tiagosiebler/bybit-api) | [Bybit API SDK documentation](https://docs.siebly.com/bybit/) |
-| OKX | `okx-api` | [tiagosiebler/okx-api](https://github.com/tiagosiebler/okx-api) | [OKX API SDK documentation](https://docs.siebly.com/okx/) |
-| Bitget | `bitget-api` | [tiagosiebler/bitget-api](https://github.com/tiagosiebler/bitget-api) | [Bitget API SDK documentation](https://docs.siebly.com/bitget/) |
-| KuCoin | `kucoin-api` | [tiagosiebler/kucoin-api](https://github.com/tiagosiebler/kucoin-api) | [KuCoin API SDK documentation](https://docs.siebly.com/kucoin/) |
-| Gate.io | `gateio-api` | [tiagosiebler/gateio-api](https://github.com/tiagosiebler/gateio-api) | [Gate.io API SDK documentation](https://docs.siebly.com/gateio/) |
-| Coinbase | `coinbase-api` | [tiagosiebler/coinbase-api](https://github.com/tiagosiebler/coinbase-api) | [Coinbase API SDK documentation](https://docs.siebly.com/coinbase/) |
+| Binance | `binance` | [sieblyio/binance](https://github.com/sieblyio/binance) | [Binance API SDK documentation](https://docs.siebly.com/binance/) |
+| Bybit | `bybit-api` | [sieblyio/bybit-api](https://github.com/sieblyio/bybit-api) | [Bybit API SDK documentation](https://docs.siebly.com/bybit/) |
+| OKX | `okx-api` | [sieblyio/okx-api](https://github.com/sieblyio/okx-api) | [OKX API SDK documentation](https://docs.siebly.com/okx/) |
+| Bitget | `bitget-api` | [sieblyio/bitget-api](https://github.com/sieblyio/bitget-api) | [Bitget API SDK documentation](https://docs.siebly.com/bitget/) |
+| KuCoin | `kucoin-api` | [sieblyio/kucoin-api](https://github.com/sieblyio/kucoin-api) | [KuCoin API SDK documentation](https://docs.siebly.com/kucoin/) |
+| Gate.io | `gateio-api` | [sieblyio/gateio-api](https://github.com/sieblyio/gateio-api) | [Gate.io API SDK documentation](https://docs.siebly.com/gateio/) |
+| Coinbase | `coinbase-api` | [sieblyio/coinbase-api](https://github.com/sieblyio/coinbase-api) | [Coinbase API SDK documentation](https://docs.siebly.com/coinbase/) |
 | Kraken | `@siebly/kraken-api` | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) | [Kraken API SDK documentation](https://docs.siebly.com/kraken/) |
 | HTX | `@siebly/htx-api` | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) | [HTX API SDK documentation](https://docs.siebly.com/htx/) |
 
