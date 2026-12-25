@@ -27,7 +27,8 @@
     "hyperliquid-typescript-sdk",
     "hyperliquid-javascript-sdk",
     "crypto-exchange-api",
-    "siebly"
+    "siebly",
+    "crypto-exchange-api-typescript"
   ],
   "license": "MIT",
   "engines": {
@@ -45,7 +46,8 @@
     "README.md",
     "LICENSE",
     "SECURITY.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "llms.txt"
   ],
   "repository": {
     "type": "git",
