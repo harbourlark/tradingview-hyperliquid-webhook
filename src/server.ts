@@ -2,7 +2,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { getClientIp, isIpAllowed, verifySecret } from "./auth.js";
 import type { ServerConfig } from "./config.js";
 import { AlertDeduplicator } from "./dedupe.js";
-import { GuardrailError, HyperliquidWebhookExecutor } from "./executor.js";
+import {
+  ExchangeRejectionError,
+  GuardrailError,
+  HyperliquidWebhookExecutor,
+  WebhookInputError,
+} from "./executor.js";
 import { AlertLogger } from "./logger.js";
 import { ServerMetrics } from "./metrics.js";
 import { parseWebhookPayload } from "./schema.js";
@@ -17,7 +22,7 @@ export interface WebhookServerDependencies {
   alertLogger?: AlertLogger;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, body: Record<string, unknown>): void {
+function sendJson(res: ServerResponse, statusCode: number, body: object): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -81,7 +86,7 @@ export function createWebhookServer(
 
     if (req.method === "GET" && url === "/metrics") {
       const snapshot = metrics.snapshot(config, deduplicator.activeCount(), PACKAGE_VERSION);
-      sendJson(res, 200, snapshot as unknown as Record<string, unknown>);
+      sendJson(res, 200, snapshot);
       return;
     }
 
@@ -92,7 +97,7 @@ export function createWebhookServer(
 
     metrics.record("received");
 
-    const clientIp = getClientIp(req);
+    const clientIp = getClientIp(req, config.trustProxy);
     if (!isIpAllowed(clientIp, config.allowedIps)) {
       metrics.record("authRejected");
       await alertLogger.log({
@@ -244,8 +249,25 @@ export function createWebhookServer(
       deduplicator.release(dedupeDecision.key);
       const ts = new Date().toISOString();
 
-      if (err instanceof GuardrailError) {
-        metrics.record("guardrailRejected");
+      if (err instanceof WebhookInputError) {
+        metrics.record("invalidPayload");
+        await alertLogger.log({
+          ts,
+          event: "webhook_invalid_payload",
+          clientIp,
+          statusCode: err.statusCode,
+          action: payload.action,
+          symbol: payload.symbol,
+          alertId: payload.alertId,
+          error: err.message,
+        });
+        sendJson(res, err.statusCode, { ok: false, error: err.message });
+        return;
+      }
+
+      if (err instanceof GuardrailError || err instanceof ExchangeRejectionError) {
+        const code = err instanceof GuardrailError ? err.code : "EXCHANGE_REJECTED";
+        metrics.record(err instanceof GuardrailError ? "guardrailRejected" : "failed");
         console.warn(
           JSON.stringify({
             ts,
@@ -254,7 +276,7 @@ export function createWebhookServer(
             action: payload.action,
             symbol: payload.symbol,
             alertId: payload.alertId,
-            code: err.code,
+            code,
             error: err.message,
           }),
         );
@@ -266,10 +288,10 @@ export function createWebhookServer(
           action: payload.action,
           symbol: payload.symbol,
           alertId: payload.alertId,
-          code: err.code,
+          code,
           error: err.message,
         });
-        sendJson(res, err.statusCode, { ok: false, code: err.code, error: err.message });
+        sendJson(res, err.statusCode, { ok: false, code, error: err.message });
         return;
       }
 

@@ -2,8 +2,10 @@ import {
   RestClient,
   type AllMidsResponse,
   type CancelOrdersByClientOrderIdRequest,
+  type CancelResponseData,
   type ExchangeResponse,
   type GetOrderBookRequest,
+  type OrderResponseData,
   type OrderBookResponse,
   type ResolvedAsset,
   type SubmitLimitOrderRequest,
@@ -15,7 +17,46 @@ import { simulateOrderBookFill, type OrderBookSimulation } from "./book.js";
 import type { ServerConfig } from "./config.js";
 import type { WebhookPayload } from "./schema.js";
 
-export type GuardrailCode = "COIN_NOT_ALLOWED" | "MAX_NOTIONAL_EXCEEDED";
+export type GuardrailCode = "COIN_NOT_ALLOWED" | "MAX_NOTIONAL_EXCEEDED" | "NOTIONAL_UNVERIFIED";
+
+/** Invalid alert input discovered during execution (unknown or unsupported market). Maps to HTTP 400. */
+export class WebhookInputError extends Error {
+  readonly statusCode = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "WebhookInputError";
+  }
+}
+
+/** Hyperliquid accepted the request but rejected the order or cancel itself. Maps to HTTP 422. */
+export class ExchangeRejectionError extends Error {
+  readonly statusCode = 422;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ExchangeRejectionError";
+  }
+}
+
+/**
+ * Hyperliquid reports per-order and per-cancel rejections inside `response.data.statuses`
+ * while the outer response status stays "ok". Returns the first rejection message, if any.
+ */
+function findRejection(
+  response: ExchangeResponse<OrderResponseData> | ExchangeResponse<CancelResponseData>,
+): string | undefined {
+  if (response.status === "err") return response.response;
+  for (const status of response.response.data.statuses) {
+    if (typeof status === "object" && "error" in status) return status.error;
+  }
+  return undefined;
+}
+
+function hip3Dex(canonicalName: string): string | undefined {
+  const colon = canonicalName.indexOf(":");
+  return colon > 0 ? canonicalName.slice(0, colon) : undefined;
+}
 
 export class GuardrailError extends Error {
   readonly code: GuardrailCode;
@@ -29,14 +70,16 @@ export class GuardrailError extends Error {
 }
 
 export interface HyperliquidRestClientLike {
-  getAllMids(): Promise<AllMidsResponse>;
+  getAllMids(params?: { dex?: string }): Promise<AllMidsResponse>;
   resolveAsset(symbol: string): Promise<ResolvedAsset>;
   getOrderBook(params: GetOrderBookRequest): Promise<OrderBookResponse | null>;
   updateLeverage(req: UpdateLeverageRequest): Promise<ExchangeResponse>;
-  submitMarketOrder(req: SubmitMarketOrderRequest): Promise<ExchangeResponse<unknown>>;
-  submitLimitOrder(req: SubmitLimitOrderRequest): Promise<ExchangeResponse<unknown>>;
-  submitMarketClose(req: SubmitMarketCloseRequest): Promise<ExchangeResponse<unknown>>;
-  cancelOrdersByClientOrderId(req: CancelOrdersByClientOrderIdRequest): Promise<ExchangeResponse<unknown>>;
+  submitMarketOrder(req: SubmitMarketOrderRequest): Promise<ExchangeResponse<OrderResponseData>>;
+  submitLimitOrder(req: SubmitLimitOrderRequest): Promise<ExchangeResponse<OrderResponseData>>;
+  submitMarketClose(req: SubmitMarketCloseRequest): Promise<ExchangeResponse<OrderResponseData>>;
+  cancelOrdersByClientOrderId(
+    req: CancelOrdersByClientOrderIdRequest,
+  ): Promise<ExchangeResponse<CancelResponseData>>;
 }
 
 export interface ExecutionResult {
@@ -50,7 +93,7 @@ export interface ExecutionResult {
   estimatedNotionalUsd?: number;
   orderBookSimulation?: OrderBookSimulation;
   leverageResponse?: ExchangeResponse;
-  orderResponse?: ExchangeResponse<unknown>;
+  orderResponse?: ExchangeResponse<OrderResponseData> | ExchangeResponse<CancelResponseData>;
 }
 
 export class HyperliquidWebhookExecutor {
@@ -104,7 +147,24 @@ export class HyperliquidWebhookExecutor {
   async execute(payload: WebhookPayload): Promise<ExecutionResult> {
     this.assertCoinAllowed(payload.symbol);
 
-    const resolved: ResolvedAsset = await this.client.resolveAsset(payload.symbol);
+    let resolved: ResolvedAsset;
+    try {
+      resolved = await this.client.resolveAsset(payload.symbol);
+    } catch (err) {
+      if (err instanceof RangeError) {
+        throw new WebhookInputError(
+          `Unknown Hyperliquid market "${payload.symbol}". Use the Hyperliquid coin name, for example "BTC", "kPEPE", or a HIP-3 name such as "xyz:AAPL".`,
+        );
+      }
+      throw err;
+    }
+
+    if (resolved.kind === "spot" || resolved.kind === "outcome") {
+      throw new WebhookInputError(
+        `"${payload.symbol}" is a Hyperliquid ${resolved.kind} market. This webhook server only routes perpetual orders.`,
+      );
+    }
+
     this.assertCoinAllowed(resolved.canonicalName);
 
     const network = this.config.testnet ? "testnet" : "mainnet";
@@ -134,12 +194,19 @@ export class HyperliquidWebhookExecutor {
             : orderBookSimulation.estimatedNotionalUsd;
         this.assertWithinNotionalCap(estimatedNotionalUsd, payload.reduceOnly);
       } else {
-        const mids = await this.client.getAllMids();
+        // HIP-3 mids are only returned when the HIP-3 DEX name is requested.
+        const dex = hip3Dex(resolved.canonicalName);
+        const mids = await this.client.getAllMids(dex ? { dex } : {});
         midPrice = mids[resolved.canonicalName] ?? mids[payload.symbol];
         const refPrice = payload.action === "limit" ? Number(payload.price) : Number(midPrice ?? 0);
         if (Number.isFinite(refPrice) && refPrice > 0) {
           estimatedNotionalUsd = Math.round(Number(payload.size) * refPrice * 100) / 100;
           this.assertWithinNotionalCap(estimatedNotionalUsd, payload.reduceOnly);
+        } else if (!payload.reduceOnly && this.config.maxNotionalUsd > 0) {
+          throw new GuardrailError(
+            "NOTIONAL_UNVERIFIED",
+            `Could not estimate the USD notional for "${resolved.canonicalName}", so the MAX_NOTIONAL_USD cap cannot be checked. Retry later or send a limit alert with a price.`,
+          );
         }
       }
     }
@@ -171,7 +238,7 @@ export class HyperliquidWebhookExecutor {
       leverageResponse = await this.client.updateLeverage(leverageReq);
     }
 
-    let orderResponse: ExchangeResponse<unknown>;
+    let orderResponse: ExchangeResponse<OrderResponseData> | ExchangeResponse<CancelResponseData>;
 
     switch (payload.action) {
       case "market": {
@@ -220,6 +287,11 @@ export class HyperliquidWebhookExecutor {
         orderResponse = await this.client.cancelOrdersByClientOrderId(req);
         break;
       }
+    }
+
+    const rejection = findRejection(orderResponse);
+    if (rejection !== undefined) {
+      throw new ExchangeRejectionError(`Hyperliquid rejected the ${payload.action} request: ${rejection}`);
     }
 
     return {

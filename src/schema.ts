@@ -67,6 +67,14 @@ function parseOptionalPositiveNumber(value: unknown, field: string): number | un
   throw new Error(`Field "${field}" must be a positive number.`);
 }
 
+function parseOptionalMaxSlippage(value: unknown): number | undefined {
+  const slippage = parseOptionalPositiveNumber(value, "maxSlippage");
+  if (slippage !== undefined && slippage >= 1) {
+    throw new Error('Field "maxSlippage" must be a fraction below 1 (for example 0.01 for 1%).');
+  }
+  return slippage;
+}
+
 function parseOptionalBoolean(value: unknown, field: string): boolean | undefined {
   if (value === undefined) return undefined;
   if (typeof value === "boolean") return value;
@@ -78,6 +86,8 @@ function parseOptionalNonEmptyString(value: unknown, field: string): string | un
   if (typeof value === "string" && value.trim().length > 0) return value.trim();
   throw new Error(`Field "${field}" must be a non-empty string.`);
 }
+
+const CLOID_PATTERN = /^0x[0-9a-fA-F]{32}$/;
 
 function parseSide(value: unknown): OrderSide {
   if (typeof value === "string") {
@@ -110,6 +120,9 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
     typeof raw.clientOrderId === "string" && raw.clientOrderId.trim().length > 0
       ? raw.clientOrderId.trim()
       : undefined;
+  if (clientOrderId !== undefined && !CLOID_PATTERN.test(clientOrderId)) {
+    throw new Error('Field "clientOrderId" must be 0x followed by 32 hex characters (128 bits).');
+  }
 
   const action = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
 
@@ -123,7 +136,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
         side: parseSide(raw.side),
         size: parsePositiveDecimalString(raw.size, "size"),
         reduceOnly: parseOptionalBoolean(raw.reduceOnly, "reduceOnly"),
-        maxSlippage: parseOptionalPositiveNumber(raw.maxSlippage, "maxSlippage"),
+        maxSlippage: parseOptionalMaxSlippage(raw.maxSlippage),
         leverage: parseOptionalPositiveNumber(raw.leverage, "leverage"),
         marginMode: parseMarginMode(raw.marginMode),
         clientOrderId,
@@ -158,7 +171,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
         alertId,
         symbol,
         size: raw.size !== undefined ? parsePositiveDecimalString(raw.size, "size") : undefined,
-        maxSlippage: parseOptionalPositiveNumber(raw.maxSlippage, "maxSlippage"),
+        maxSlippage: parseOptionalMaxSlippage(raw.maxSlippage),
         clientOrderId,
       };
 

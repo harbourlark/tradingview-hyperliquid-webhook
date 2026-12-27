@@ -6,7 +6,25 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A self-hosted TypeScript webhook server that receives TradingView alert payloads and routes perpetual orders to Hyperliquid using [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api).
+A self-hosted TypeScript webhook server that receives TradingView alert payloads and routes perpetual orders to Hyperliquid using [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api), the Siebly Hyperliquid API SDK for JavaScript and TypeScript ([Hyperliquid API SDK documentation](https://docs.siebly.com/hyperliquid/)).
+
+## Contents
+
+- [Architecture](#architecture)
+- [Features](#features)
+- [Install from npm](#install-from-npm)
+- [Quick start from source](#quick-start-from-source)
+- [Setup guide](#setup-guide)
+- [Example output (Hyperliquid mainnet dry-run)](#example-output-hyperliquid-mainnet-dry-run)
+- [Programmatic usage](#programmatic-usage)
+- [HTTP API reference](#http-api-reference)
+- [TradingView alert JSON templates](#tradingview-alert-json-templates)
+- [Payload field reference](#payload-field-reference)
+- [Symbol names](#symbol-names)
+- [Configuration](#configuration)
+- [Security checklist](#security-checklist)
+- [Troubleshooting and FAQ](#troubleshooting-and-faq)
+- [Related tools and Siebly TypeScript SDK ecosystem](#related-tools-and-siebly-typescript-sdk-ecosystem)
 
 ## Architecture
 
@@ -41,6 +59,7 @@ Hyperliquid (Testnet or Mainnet)
 - **Duplicate-alert deduplication**: tracks recent alerts for `DEDUPE_WINDOW_MS` (default `60000` ms) by optional `alertId` or a canonical SHA-256 hash of the payload (ignoring `secret`), returning HTTP `409` so TradingView retries do not double-fill an order.
 - **Live L2 order book dry-run simulation**: when `DRY_RUN=true`, `market` and `limit` alerts fetch the live L2 order book via `RestClient.getOrderBook()` (no API key required) and return the simulated VWAP fill price, best bid and ask, spread in bps, estimated slippage in bps, notional value, levels consumed, and whether a limit price would cross the spread.
 - **Pre-trade guardrails**: constant-time shared-secret verification, optional `ALLOWED_IPS` filtering, optional `ALLOWED_COINS` allowlist, a 16 KB body size limit, and a configurable per-order USD notional cap (`MAX_ORDER_USD` or `MAX_NOTIONAL_USD`) returning HTTP `422` on guardrail rejections.
+- **Honest execution results**: when `DRY_RUN=false`, an order or cancel that Hyperliquid rejects inside the response (for example a minimum order value or post-only rejection) returns HTTP `422` with `EXCHANGE_REJECTED` instead of a misleading `200`.
 - **Observability and audit logging**: `GET /metrics` exposes server mode, uptime, active deduplication keys, and alert outcome counters; optional `ALERT_LOG_PATH` appends structured JSONL execution and rejection records.
 - **Order actions**: supports `market`, `limit`, `close`, and `cancel_cloid` alerts, plus optional `leverage` and `marginMode` (`cross` or `isolated`) updates.
 - **Library or CLI**: run directly via `npx` or import `createWebhookServer` and `loadConfig` into an existing Node.js service.
@@ -59,6 +78,8 @@ Or install globally:
 npm install -g tradingview-hyperliquid-webhook
 WEBHOOK_SECRET=change-me-to-a-long-random-string tradingview-hyperliquid-webhook
 ```
+
+The npm package ships the compiled server only. Copy the environment values from the [`.env.example`](https://github.com/harbourlark/tradingview-hyperliquid-webhook/blob/main/.env.example) file in this repository, or export them in your shell or process manager.
 
 ## Quick start from source
 
@@ -91,9 +112,43 @@ npm test
 npm run smoke
 ```
 
+## Setup guide
+
+1. **Generate a webhook secret.** Use a long random value, for example `openssl rand -hex 32`, and set it as `WEBHOOK_SECRET`.
+2. **Start in dry-run mode on testnet.** The defaults are `DRY_RUN=true` and `HYPERLIQUID_TESTNET=true`. In this mode the server validates, deduplicates, and simulates alerts against the live order book, and never signs or submits anything.
+3. **Expose the server over HTTPS.** TradingView only sends webhooks to ports 80 and 443, so put Caddy, Nginx, or a cloud load balancer with TLS in front of the Node.js process and route `/webhook` to it. Keep `/health` and `/metrics` private to your own network.
+4. **Restrict source IPs.** Set `ALLOWED_IPS` to the IP addresses TradingView publishes for webhook delivery, or enforce the same list in the reverse proxy or firewall. See [Security checklist](#security-checklist) for how `X-Forwarded-For` is handled.
+5. **Create the TradingView alert.** In the alert dialog, enable **Webhook URL**, enter `https://your-domain.example/webhook`, and paste one of the [JSON templates](#tradingview-alert-json-templates) into the message box. TradingView sends the message as the POST body.
+6. **Send test alerts and read the responses.** Check the server logs, `GET /metrics`, and optionally `ALERT_LOG_PATH`. Confirm each template returns `200` with `"dryRun": true` and sensible `orderBookSimulation` values.
+7. **Move to testnet live orders.** Create a dedicated Hyperliquid API wallet (agent wallet) on testnet, set `HYPERLIQUID_PRIVATE_KEY` to its private key and `HYPERLIQUID_ACCOUNT_ADDRESS` to the main account address it trades for, then set `DRY_RUN=false` while keeping `HYPERLIQUID_TESTNET=true`.
+8. **Move to mainnet last.** Only after testnet alerts behave as expected, set `HYPERLIQUID_TESTNET=false`, keep a conservative `MAX_ORDER_USD`, and set `ALLOWED_COINS` to the markets your alerts use.
+
+### Running with a process manager
+
+Example systemd unit (`/etc/systemd/system/tradingview-hyperliquid-webhook.service`):
+
+```ini
+[Unit]
+Description=TradingView Hyperliquid webhook server
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/tradingview-hyperliquid-webhook
+EnvironmentFile=/opt/tradingview-hyperliquid-webhook/.env
+ExecStart=/usr/bin/node dist/index.js
+Restart=on-failure
+User=webhook
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Keep `.env` readable only by the service user (`chmod 600 .env`).
+
 ## Example output (Hyperliquid mainnet dry-run)
 
-With `DRY_RUN=true`, `HYPERLIQUID_TESTNET=false`, `ALLOWED_COINS=BTC,ETH`, `MAX_ORDER_USD=500`, and `DEDUPE_WINDOW_MS=60000`:
+Captured on 27 December 2026 at about 15:33 UK with `DRY_RUN=true`, `HYPERLIQUID_TESTNET=false`, `ALLOWED_COINS=BTC,ETH`, `MAX_ORDER_USD=500`, and `DEDUPE_WINDOW_MS=60000`:
 
 ```bash
 curl -s -X POST http://127.0.0.1:3000/webhook \
@@ -115,23 +170,75 @@ Example HTTP `200` response with live Hyperliquid mainnet L2 order book simulati
     "symbol": "BTC",
     "assetIndex": 0,
     "alertId": "tv-btc-breakout-001",
-    "midPrice": "45020",
-    "estimatedNotionalUsd": 225.13,
+    "midPrice": "49927.5",
+    "estimatedNotionalUsd": 249.64,
     "orderBookSimulation": {
-      "bestBid": 45015,
-      "bestAsk": 45025,
-      "midPrice": 45020,
-      "spreadUsd": 10,
-      "spreadBps": 2.22,
-      "vwapFillPrice": 45025,
-      "estimatedSlippageBps": 1.11,
-      "estimatedNotionalUsd": 225.13,
+      "bestBid": 49927,
+      "bestAsk": 49928,
+      "midPrice": 49927.5,
+      "spreadUsd": 1,
+      "spreadBps": 0.2,
+      "vwapFillPrice": 49928,
+      "estimatedSlippageBps": 0.1,
+      "estimatedNotionalUsd": 249.64,
       "filledSize": 0.005,
       "unfilledSize": 0,
       "levelsConsumed": 1,
       "bookDepthComplete": true,
-      "bookTime": 1797863450742
+      "bookTime": 1798385608795
     }
+  }
+}
+```
+
+Dry-run `limit` sell for ETH (`{"action":"limit","symbol":"ETH","side":"sell","size":"0.05","price":"2000","postOnly":true,"alertId":"eth-limit-1"}`). For limit alerts, `result.estimatedNotionalUsd` is `size * price`, while `orderBookSimulation.estimatedNotionalUsd` is the value of the simulated walk through the book:
+
+```json
+{
+  "ok": true,
+  "dedupeKey": "id:eth-limit-1",
+  "result": {
+    "dryRun": true,
+    "network": "mainnet",
+    "action": "limit",
+    "symbol": "ETH",
+    "assetIndex": 1,
+    "alertId": "eth-limit-1",
+    "midPrice": "1596.25",
+    "estimatedNotionalUsd": 100,
+    "orderBookSimulation": {
+      "bestBid": 1596.2,
+      "bestAsk": 1596.3,
+      "midPrice": 1596.25,
+      "spreadUsd": 0.1,
+      "spreadBps": 0.63,
+      "vwapFillPrice": 1596.2,
+      "estimatedSlippageBps": 0.31,
+      "estimatedNotionalUsd": 79.81,
+      "filledSize": 0.05,
+      "unfilledSize": 0,
+      "levelsConsumed": 1,
+      "bookDepthComplete": true,
+      "bookTime": 1798385608795,
+      "wouldCrossBook": false
+    }
+  }
+}
+```
+
+Dry-run `close` alerts only resolve the market, because no position is read in dry-run mode:
+
+```json
+{
+  "ok": true,
+  "dedupeKey": "id:btc-close-1",
+  "result": {
+    "dryRun": true,
+    "network": "mainnet",
+    "action": "close",
+    "symbol": "BTC",
+    "assetIndex": 0,
+    "alertId": "btc-close-1"
   }
 }
 ```
@@ -143,7 +250,7 @@ Resending the same `alertId` within `DEDUPE_WINDOW_MS` returns HTTP `409`:
   "ok": false,
   "duplicate": true,
   "dedupeKey": "id:tv-btc-breakout-001",
-  "retryAfterMs": 58718,
+  "retryAfterMs": 58970,
   "error": "Duplicate alert ignored within deduplication window."
 }
 ```
@@ -183,27 +290,27 @@ server.listen(config.port, config.host);
 
 ### `GET /health`
 
-Queries Hyperliquid `getAllMids()` via `@siebly/hyperliquid-api` to confirm upstream reachability and returns live market count, version, uptime, and alert counters.
+Queries Hyperliquid `getAllMids()` via `@siebly/hyperliquid-api` to confirm upstream reachability and returns live market count, version, uptime, and alert counters. `marketsCount` counts every entry in the default `allMids` response, including spot entries.
 
 ```json
 {
   "status": "ok",
   "version": "1.1.0",
   "dryRun": true,
-  "uptimeSec": 12,
+  "uptimeSec": 0,
   "counts": {
-    "received": 5,
-    "executed": 2,
-    "dryRunExecuted": 2,
-    "duplicateRejected": 1,
-    "guardrailRejected": 2,
+    "received": 0,
+    "executed": 0,
+    "dryRunExecuted": 0,
+    "duplicateRejected": 0,
+    "guardrailRejected": 0,
     "authRejected": 0,
     "invalidPayload": 0,
     "failed": 0
   },
   "ok": true,
   "network": "mainnet",
-  "marketsCount": 1466
+  "marketsCount": 1548
 }
 ```
 
@@ -217,47 +324,60 @@ Returns server mode, active guardrails, deduplication cache count, uptime, and p
   "version": "1.1.0",
   "dryRun": true,
   "network": "mainnet",
-  "startedAt": "2026-12-21T14:30:48.695Z",
-  "uptimeSec": 3,
+  "startedAt": "2026-12-27T15:33:27.650Z",
+  "uptimeSec": 2,
   "dedupeWindowMs": 60000,
-  "activeDedupeKeys": 2,
+  "activeDedupeKeys": 3,
   "allowedCoins": ["BTC", "ETH"],
   "maxNotionalUsd": 500,
-  "alertLogEnabled": true,
+  "alertLogEnabled": false,
   "counts": {
-    "received": 5,
-    "executed": 2,
-    "dryRunExecuted": 2,
+    "received": 8,
+    "executed": 3,
+    "dryRunExecuted": 3,
     "duplicateRejected": 1,
-    "guardrailRejected": 2,
-    "authRejected": 0,
+    "guardrailRejected": 3,
+    "authRejected": 1,
     "invalidPayload": 0,
     "failed": 0
   }
 }
 ```
 
+| Counter | Incremented when |
+| --- | --- |
+| `received` | Any `POST /webhook` request arrives |
+| `executed` | An alert is simulated (dry-run) or executed on Hyperliquid |
+| `dryRunExecuted` | Subset of `executed` that ran in dry-run mode |
+| `duplicateRejected` | HTTP `409` duplicate within `DEDUPE_WINDOW_MS` |
+| `guardrailRejected` | HTTP `422` `COIN_NOT_ALLOWED`, `MAX_NOTIONAL_EXCEEDED`, or `NOTIONAL_UNVERIFIED` |
+| `authRejected` | HTTP `401` bad secret or HTTP `403` IP not allowed |
+| `invalidPayload` | HTTP `400` body or field validation error, unknown market, or spot/outcome market |
+| `failed` | HTTP `500` upstream error, or HTTP `422` `EXCHANGE_REJECTED` |
+
 ### `POST /webhook`
 
-Accepts a JSON alert payload (maximum 16 KB). Authenticate by setting the `X-Webhook-Secret` HTTP header or by including `"secret"` in the JSON body.
+Accepts a JSON alert payload (maximum 16 KB). Authenticate by setting the `X-Webhook-Secret` HTTP header or by including `"secret"` in the JSON body. If the header is present, it is used and the body `secret` is ignored.
 
 | Status | Meaning |
 | --- | --- |
 | `200` | Payload validated and executed (or simulated against live L2 order book when `DRY_RUN=true`) |
-| `400` | Empty, oversized (> 16 KB), invalid JSON, or invalid payload fields |
+| `400` | Empty, oversized (> 16 KB), invalid JSON, invalid payload fields, unknown market, or a spot/outcome market |
 | `401` | Missing or mismatched webhook secret |
 | `403` | Client IP is not in `ALLOWED_IPS` |
 | `404` | Unknown route or unsupported HTTP method |
 | `409` | Duplicate alert ignored within `DEDUPE_WINDOW_MS` |
-| `422` | Rejected by pre-trade guardrail (`COIN_NOT_ALLOWED` or `MAX_NOTIONAL_EXCEEDED`) |
-| `500` | Upstream execution error or exchange rejection |
+| `422` | Rejected by pre-trade guardrail (`COIN_NOT_ALLOWED`, `MAX_NOTIONAL_EXCEEDED`, `NOTIONAL_UNVERIFIED`) or by Hyperliquid (`EXCHANGE_REJECTED`) |
+| `500` | Upstream request error, signing error, or unexpected failure |
 | `503` | `GET /health` failed to reach Hyperliquid |
+
+Requests that fail after passing deduplication release their deduplication key, so a corrected retry of the same alert is not treated as a duplicate.
 
 ## TradingView alert JSON templates
 
 Configure your TradingView alert webhook URL to point at `https://your-domain.example/webhook` behind TLS (Caddy, Nginx, or a cloud load balancer) and paste one of the JSON templates below into the alert message box.
 
-Note that `side` accepts `"buy"`, `"sell"`, `"long"`, or `"short"`. Include an optional `alertId` (such as TradingView's bar timestamp) for explicit idempotency.
+Note that `side` accepts `"buy"`, `"sell"`, `"long"`, or `"short"`. Include an optional `alertId` (such as TradingView's bar timestamp) for explicit idempotency. TradingView replaces placeholders such as `{{time}}`, `{{close}}`, and `{{ticker}}` before sending the message.
 
 ### Market entry with leverage and `alertId`
 
@@ -272,6 +392,20 @@ Note that `side` accepts `"buy"`, `"sell"`, `"long"`, or `"short"`. Include an o
   "leverage": 3,
   "marginMode": "cross",
   "maxSlippage": 0.01
+}
+```
+
+### Reduce-only market exit
+
+```json
+{
+  "secret": "replace-with-a-long-random-secret",
+  "alertId": "btc-exit-{{time}}",
+  "action": "market",
+  "symbol": "BTC",
+  "side": "sell",
+  "size": "0.002",
+  "reduceOnly": true
 }
 ```
 
@@ -291,7 +425,28 @@ Note that `side` accepts `"buy"`, `"sell"`, `"long"`, or `"short"`. Include an o
 }
 ```
 
+### Limit order priced from the alert bar close
+
+`size` and `price` accept numbers or numeric strings, so a quoted placeholder works:
+
+```json
+{
+  "secret": "replace-with-a-long-random-secret",
+  "alertId": "sol-limit-{{time}}",
+  "action": "limit",
+  "symbol": "SOL",
+  "side": "buy",
+  "size": "1",
+  "price": "{{close}}",
+  "timeInForce": "GTC"
+}
+```
+
+Hyperliquid enforces price precision rules, and prices that violate them are rejected rather than rounded. Check the dry-run response and server log if a placeholder price is rejected.
+
 ### Market close position
+
+Closes the whole open position for the coin. Add `"size"` to close only part of it.
 
 ```json
 {
@@ -302,7 +457,22 @@ Note that `side` accepts `"buy"`, `"sell"`, `"long"`, or `"short"`. Include an o
 }
 ```
 
+### HIP-3 perpetual market
+
+```json
+{
+  "secret": "replace-with-a-long-random-secret",
+  "alertId": "aapl-entry-{{time}}",
+  "action": "market",
+  "symbol": "xyz:AAPL",
+  "side": "buy",
+  "size": "0.5"
+}
+```
+
 ### Cancel by client order ID
+
+`clientOrderId` must be `0x` followed by 32 hex characters. Set the same `clientOrderId` on the earlier `limit` alert that placed the resting order.
 
 ```json
 {
@@ -323,6 +493,35 @@ payload = '{"secret":"replace-with-a-long-random-secret","alertId":"' + alertId 
 alert(payload, alert.freq_once_per_bar_close)
 ```
 
+## Payload field reference
+
+| Field | Applies to | Required | Notes |
+| --- | --- | --- | --- |
+| `secret` | all | yes, unless `X-Webhook-Secret` header is sent | Must match `WEBHOOK_SECRET` |
+| `action` | all | yes | `market`, `limit`, `close`, or `cancel_cloid` (case-insensitive) |
+| `symbol` | all | yes | Hyperliquid coin name, see [Symbol names](#symbol-names) |
+| `alertId` | all | no | Non-empty string used as the deduplication key |
+| `clientOrderId` | all | yes for `cancel_cloid` | `0x` plus 32 hex characters; attached to the order as its cloid |
+| `side` | `market`, `limit` | yes | `buy`, `sell`, `long` (buy), or `short` (sell) |
+| `size` | `market`, `limit` | yes | Positive number or numeric string, in coin units |
+| `size` | `close` | no | Omit to close the whole position |
+| `price` | `limit` | yes | Positive number or numeric string |
+| `postOnly` | `limit` | no | Boolean; sends an ALO order and overrides `timeInForce` |
+| `timeInForce` | `limit` | no | `GTC` (default) or `IOC` |
+| `reduceOnly` | `market`, `limit` | no | Boolean; reduce-only orders skip the `MAX_ORDER_USD` cap |
+| `maxSlippage` | `market`, `close` | no | Fraction greater than 0 and below 1; defaults to `DEFAULT_MAX_SLIPPAGE` |
+| `leverage` | `market`, `limit` | no | Positive number; updates leverage before placing the order (live mode only) |
+| `marginMode` | `market`, `limit` | no | `cross` (default) or `isolated`; used with `leverage` |
+
+`leverage`, `maxSlippage`, and boolean fields must be JSON numbers and booleans, not quoted strings.
+
+## Symbol names
+
+- Use Hyperliquid coin names, not TradingView tickers. `"BTC"` works; `"BTCUSDT"`, `"BTCUSDT.P"`, or `"BINANCE:BTCUSDT"` return HTTP `400`. Map chart tickers to coin names in the alert message, or build the JSON in Pine Script.
+- Coin names are matched case-insensitively and returned as the canonical Hyperliquid name, so `"kpepe"` resolves to `kPEPE`.
+- HIP-3 perpetuals use the `dex:coin` form, for example `"xyz:AAPL"`.
+- Spot pairs (`"HYPE/USDC"`, `"@107"`) and outcome markets (`"#{id}"`) are rejected with HTTP `400`, because this server only routes perpetual orders.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -331,7 +530,8 @@ alert(payload, alert.freq_once_per_bar_close)
 | `PORT` | `3000` | HTTP port |
 | `WEBHOOK_SECRET` | (required) | Shared secret verified in constant time |
 | `ALLOWED_IPS` | `` | Optional comma-separated IP allowlist |
-| `ALLOWED_COINS` | `` | Optional comma-separated coin allowlist (e.g. `BTC,ETH,SOL`) |
+| `TRUST_PROXY` | `false` | When `true`, always read the client IP from `X-Forwarded-For`. When `false`, the header is only used if the direct peer is a loopback or private address |
+| `ALLOWED_COINS` | `` | Optional comma-separated coin allowlist (e.g. `BTC,ETH,SOL,xyz:AAPL`) |
 | `HYPERLIQUID_PRIVATE_KEY` | `` | API wallet private key (required when `DRY_RUN=false`) |
 | `HYPERLIQUID_ACCOUNT_ADDRESS` | `` | Main Hyperliquid account address when signing with an API wallet |
 | `HYPERLIQUID_TESTNET` | `true` | Uses Hyperliquid testnet when `true`, mainnet when `false` |
@@ -341,24 +541,45 @@ alert(payload, alert.freq_once_per_bar_close)
 | `ALERT_LOG_PATH` | `` | Optional file path for structured JSONL alert and execution logs |
 | `DEFAULT_MAX_SLIPPAGE` | `0.01` | Fallback slippage fraction for market orders and closes |
 
+Boolean variables accept `true`, `1`, `yes`, `false`, `0`, or `no`.
+
 ## Security checklist
 
-- **Dedicated API wallet with minimum permissions**: generate a Hyperliquid API wallet (agent wallet) with trading permissions only. Never place your main account private key or withdrawal credentials on a webhook server. When using exchange API keys on centralised exchanges alongside Hyperliquid, always enforce strict IP whitelists and grant only the minimum permissions needed for the required capabilities.
-- **Strict IP whitelisting and TLS**: terminate HTTPS in front of the server and populate `ALLOWED_IPS` with TradingView's published webhook IP addresses (or enforce them at your reverse proxy or firewall).
-- **Start on testnet with dry-run enabled**: keep `DRY_RUN=true` and `HYPERLIQUID_TESTNET=true` until you have verified every alert template and guardrail response end to end.
-- **Keep `ALLOWED_COINS`, `MAX_ORDER_USD`, and `DEDUPE_WINDOW_MS` enabled**: restrict trading to the exact markets your strategy uses, cap per-order notional, and leave deduplication active to guard against webhook retries.
+- **Testnet first, dry-run first**: keep `DRY_RUN=true` and `HYPERLIQUID_TESTNET=true` until you have verified every alert template and guardrail response end to end, then test live orders on testnet before mainnet.
+- **Dedicated API wallet**: generate a dedicated Hyperliquid API wallet (agent wallet) for this server. Never place your main account private key on a webhook server. Set `HYPERLIQUID_ACCOUNT_ADDRESS` to the main account address the API wallet trades for.
+- **Minimum permissions, no withdrawal permission**: an API wallet can sign trading actions for the account but should never be the main wallet that controls withdrawals or transfers. If you also connect centralised exchange API keys to other services, grant only the minimum permissions needed (trading only) and never enable withdrawal permission.
+- **Strict IP whitelists**: terminate HTTPS in front of the server and populate `ALLOWED_IPS` with TradingView's published webhook IP addresses, or enforce them at your reverse proxy or firewall. Apply strict IP whitelists to any centralised exchange API keys used alongside Hyperliquid too.
+- **Webhook secret**: use a long random `WEBHOOK_SECRET`, keep it out of source control, and rotate it if an alert message or log is exposed. Prefer HTTPS everywhere so the secret in the alert body is encrypted in transit.
+- **Guardrails**: keep `ALLOWED_COINS`, `MAX_ORDER_USD`, and `DEDUPE_WINDOW_MS` enabled. Restrict trading to the markets your alerts use, cap per-order notional, and leave deduplication active to guard against webhook retries.
+- **Private endpoints**: `GET /health` and `GET /metrics` are not authenticated. Do not expose them publicly through the reverse proxy.
 
-## Troubleshooting
+### How `ALLOWED_IPS` reads the client IP
 
-- **`401 Invalid webhook secret`**: check that either the `X-Webhook-Secret` header or JSON `secret` field matches `WEBHOOK_SECRET` exactly with no trailing whitespace.
-- **`403 IP address not allowed`**: if running behind a reverse proxy, confirm `ALLOWED_IPS` contains the client IP seen by Node.js (or enforce IP allowlisting at the proxy layer).
-- **`409 Duplicate alert ignored within deduplication window`**: the same `alertId` or identical payload was received within `DEDUPE_WINDOW_MS`. Include a unique bar timestamp in `alertId` or customise `DEDUPE_WINDOW_MS`.
+If the direct TCP peer is a loopback or private address (for example a reverse proxy on the same host or private network), or `TRUST_PROXY=true`, the first address in `X-Forwarded-For` is used. Otherwise the direct peer address is used, so a public client cannot bypass `ALLOWED_IPS` by sending its own `X-Forwarded-For` header. Set `TRUST_PROXY=true` only when a trusted proxy on a public address forwards requests and overwrites `X-Forwarded-For`. Make sure your proxy sets `X-Forwarded-For`; if it does not, the proxy address itself is checked.
+
+## Troubleshooting and FAQ
+
+- **`401 Invalid webhook secret`**: check that either the `X-Webhook-Secret` header or JSON `secret` field matches `WEBHOOK_SECRET` exactly with no trailing whitespace. If the header is sent, the body `secret` is ignored.
+- **`403 IP address not allowed`**: confirm `ALLOWED_IPS` contains the client IP the server sees. Check `clientIp` in the logs or `ALERT_LOG_PATH`, and see [How `ALLOWED_IPS` reads the client IP](#how-allowed_ips-reads-the-client-ip).
+- **`409 Duplicate alert ignored within deduplication window`**: the same `alertId` or identical payload was received within `DEDUPE_WINDOW_MS`. Include a unique bar timestamp in `alertId`, or adjust `DEDUPE_WINDOW_MS`. Without `alertId`, two intentional identical alerts inside the window are treated as duplicates.
 - **`422 COIN_NOT_ALLOWED`**: add the market symbol to `ALLOWED_COINS` or leave `ALLOWED_COINS` empty to allow all Hyperliquid perpetuals.
 - **`422 MAX_NOTIONAL_EXCEEDED`**: lower the alert `size`, mark closing orders with `"reduceOnly": true`, or raise `MAX_ORDER_USD` deliberately.
+- **`422 NOTIONAL_UNVERIFIED`**: the server could not find a reference price to check the notional cap, so it refused the order instead of skipping the cap. Retry later or send a limit alert with a price.
+- **`422 EXCHANGE_REJECTED`**: Hyperliquid accepted the request but rejected the order or cancel. The message includes the exchange reason, for example minimum order value, insufficient margin, post-only order would cross, or order not found for a cancel.
+- **`400 Unknown Hyperliquid market`**: the `symbol` is not a Hyperliquid coin name. See [Symbol names](#symbol-names).
+- **`400 ... is a Hyperliquid spot market`**: spot and outcome markets are not supported; use a perpetual coin name.
+- **`400 Field "clientOrderId" must be 0x followed by 32 hex characters`**: generate a 128-bit hex cloid, for example with `openssl rand -hex 16` prefixed by `0x`.
 - **`400 Request body too large`**: payloads above 16 KB are rejected; keep TradingView alert messages compact JSON.
 - **Symbol not found on testnet**: some mainnet perpetuals are not listed on Hyperliquid testnet; check `GET /health` and start with `BTC` or `ETH` first.
+- **TradingView says the webhook failed but nothing is logged**: TradingView must reach the server on port 80 or 443 over HTTPS. Check DNS, the TLS certificate, and reverse proxy routing to `/webhook`.
+- **Does dry-run check my account or positions?** No. Dry-run resolves the market and simulates `market` and `limit` alerts against the public L2 order book. `close` and `cancel_cloid` alerts only resolve the market in dry-run mode.
+- **Does `close` close only the size opened by the last alert?** No. Without `size`, `close` closes the entire open position for that coin. Use `"size"` for a partial close, or a reduce-only `market` alert.
+- **Is leverage updated in dry-run mode?** No. `leverage` and `marginMode` are applied only when `DRY_RUN=false`, before the order is placed.
+- **TradingView reports a timeout**: TradingView cancels webhook requests that take longer than three seconds. Dry-run and order requests normally finish well within that, but if the server is slow to reach Hyperliquid, check the logs. A retry of the same alert inside `DEDUPE_WINDOW_MS` is rejected with `409` rather than executed twice.
+- **Does the server load `.env` automatically?** No. Export the variables first (`set -a && source .env && set +a`), or use a process manager with an environment file.
+- **Where can I read more about the SDK?** See the [Hyperliquid API SDK documentation](https://docs.siebly.com/hyperliquid/), the SDK repository [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api), and [siebly.io](https://siebly.io).
 
-## Related tools & Siebly TypeScript SDK ecosystem
+## Related tools and Siebly TypeScript SDK ecosystem
 
 Need multi-exchange TradingView routing or AI agent / CLI tooling? See:
 

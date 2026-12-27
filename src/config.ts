@@ -3,6 +3,7 @@ export interface ServerConfig {
   port: number;
   webhookSecret: string;
   allowedIps: string[];
+  trustProxy: boolean;
   allowedCoins: string[];
   privateKey?: string;
   accountAddress?: string;
@@ -61,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     port: parseNumber(env.PORT, 3000, "PORT"),
     webhookSecret,
     allowedIps: parseCsvList(env.ALLOWED_IPS),
+    trustProxy: parseBool(env.TRUST_PROXY, false),
     allowedCoins: parseCsvList(env.ALLOWED_COINS, true),
     privateKey,
     accountAddress,

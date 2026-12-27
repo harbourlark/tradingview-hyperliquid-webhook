@@ -8,8 +8,10 @@ export { simulateOrderBookFill, type OrderBookSimulation } from "./book.js";
 export { loadConfig, type ServerConfig } from "./config.js";
 export { AlertDeduplicator, buildDedupeKey, type DedupeDecision } from "./dedupe.js";
 export {
+  ExchangeRejectionError,
   GuardrailError,
   HyperliquidWebhookExecutor,
+  WebhookInputError,
   type ExecutionResult,
   type GuardrailCode,
   type HyperliquidRestClientLike,
