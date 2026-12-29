@@ -6,8 +6,10 @@ import {
   ExchangeRejectionError,
   GuardrailError,
   HyperliquidWebhookExecutor,
+  PartialBracketError,
   WebhookInputError,
 } from "./executor.js";
+import type { ProtectiveExit } from "./bracket.js";
 import { AlertLogger } from "./logger.js";
 import { ServerMetrics } from "./metrics.js";
 import { parseWebhookPayload } from "./schema.js";
@@ -207,6 +209,7 @@ export function createWebhookServer(
     try {
       const result = await executor.execute(payload);
       metrics.record("executed");
+      const exitLogs: ProtectiveExit[] | undefined = result.protectiveExits?.exits;
       if (result.dryRun) {
         metrics.record("dryRunExecuted");
       }
@@ -226,6 +229,8 @@ export function createWebhookServer(
           vwapFillPrice: result.orderBookSimulation?.vwapFillPrice,
           spreadBps: result.orderBookSimulation?.spreadBps,
           estimatedSlippageBps: result.orderBookSimulation?.estimatedSlippageBps,
+          ...(exitLogs ? { protectiveExits: exitLogs } : {}),
+          ...(result.warnings ? { warnings: result.warnings } : {}),
         }),
       );
       await alertLogger.log({
@@ -243,11 +248,53 @@ export function createWebhookServer(
         vwapFillPrice: result.orderBookSimulation?.vwapFillPrice,
         spreadBps: result.orderBookSimulation?.spreadBps,
         estimatedSlippageBps: result.orderBookSimulation?.estimatedSlippageBps,
+        ...(exitLogs ? { protectiveExits: exitLogs } : {}),
+        ...(result.warnings ? { warnings: result.warnings } : {}),
       });
       sendJson(res, 200, { ok: true, dedupeKey: dedupeDecision.key, result });
     } catch (err) {
-      deduplicator.release(dedupeDecision.key);
       const ts = new Date().toISOString();
+
+      if (err instanceof PartialBracketError) {
+        // Retain the deduplication key because part of the alert may already be live.
+        metrics.record("failed");
+        console.error(
+          JSON.stringify({
+            ts,
+            event: "webhook_failed",
+            clientIp,
+            action: payload.action,
+            symbol: payload.symbol,
+            alertId: payload.alertId,
+            code: err.code,
+            error: err.message,
+            protectiveExits: err.protectiveExits.exits,
+          }),
+        );
+        await alertLogger.log({
+          ts,
+          event: "webhook_failed",
+          clientIp,
+          statusCode: err.statusCode,
+          action: payload.action,
+          symbol: payload.symbol,
+          alertId: payload.alertId,
+          dedupeKey: dedupeDecision.key,
+          code: err.code,
+          error: err.message,
+          protectiveExits: err.protectiveExits.exits,
+        });
+        sendJson(res, err.statusCode, {
+          ok: false,
+          code: err.code,
+          error: err.message,
+          protectiveExits: err.protectiveExits,
+          orderResponse: err.orderResponse,
+        });
+        return;
+      }
+
+      deduplicator.release(dedupeDecision.key);
 
       if (err instanceof WebhookInputError) {
         metrics.record("invalidPayload");

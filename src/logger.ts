@@ -1,3 +1,5 @@
+import type { ProtectiveExit } from "./bracket.js";
+
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -22,6 +24,8 @@ export interface AlertLogEntry {
   vwapFillPrice?: number;
   spreadBps?: number;
   estimatedSlippageBps?: number;
+  protectiveExits?: ProtectiveExit[];
+  warnings?: string[];
   code?: string;
   error?: string;
 }

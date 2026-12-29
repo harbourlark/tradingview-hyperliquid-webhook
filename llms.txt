@@ -18,6 +18,8 @@ npm install tradingview-hyperliquid-webhook
 - `src/schema.ts`: TradingView alert payload schema validation
 - `src/dedupe.ts`: Duplicate alert protection
 - `src/executor.ts`: Dry-run-first Hyperliquid order execution via `@siebly/hyperliquid-api`
+- `src/bracket.ts`: Take-profit and stop-loss orders (`takeProfit`, `stopLoss`, `takeProfitPercent`, `stopLossPercent`) attached to `market` and `limit` entries, and the `protect` action for existing positions
+- `examples/bracket-dry-run.mjs`: Public dry-run preview of bracket alerts (`npm run example:brackets`)
 
 ## Active Siebly TypeScript SDKs (all 10)
 

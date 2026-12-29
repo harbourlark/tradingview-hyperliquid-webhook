@@ -4,6 +4,14 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
 import { createWebhookServer, PACKAGE_VERSION } from "./server.js";
 
+export {
+  prepareEntryBrackets,
+  preparePositionExits,
+  roundPerpPrice,
+  type ProtectiveExit,
+  type ProtectiveExitPlan,
+  type PreparedBrackets,
+} from "./bracket.js";
 export { simulateOrderBookFill, type OrderBookSimulation } from "./book.js";
 export { loadConfig, type ServerConfig } from "./config.js";
 export { AlertDeduplicator, buildDedupeKey, type DedupeDecision } from "./dedupe.js";
@@ -11,6 +19,7 @@ export {
   ExchangeRejectionError,
   GuardrailError,
   HyperliquidWebhookExecutor,
+  PartialBracketError,
   WebhookInputError,
   type ExecutionResult,
   type GuardrailCode,
@@ -18,7 +27,7 @@ export {
 } from "./executor.js";
 export { AlertLogger, type AlertLogEntry } from "./logger.js";
 export { ServerMetrics, type AlertCounts, type MetricsSnapshot } from "./metrics.js";
-export { parseWebhookPayload, type WebhookPayload } from "./schema.js";
+export { parseWebhookPayload, type ProtectiveExitFields, type WebhookPayload } from "./schema.js";
 export { createWebhookServer, PACKAGE_VERSION, type WebhookServerDependencies } from "./server.js";
 
 function isMainModule(): boolean {

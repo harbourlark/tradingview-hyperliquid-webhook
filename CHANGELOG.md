@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added fixed-price and percentage-based take-profit and stop-loss exits for `market` and `limit` alerts, submitted as one `normalTpsl` request, with dry-run previews and audit logging.
+- Added the `protect` action to place reduce-only take-profit and stop-loss orders for an existing perpetual position, including HIP-3 markets.
+- Added `PARTIAL_BRACKET` responses and partial-fill warnings, plus `examples/bracket-dry-run.mjs`.
+
 ## 1.1.0
 
 - Added duplicate-alert idempotency and deduplication (`DEDUPE_WINDOW_MS`, default `60000` ms) keyed by optional `alertId` or canonical SHA-256 payload hash, returning HTTP `409` on duplicates.

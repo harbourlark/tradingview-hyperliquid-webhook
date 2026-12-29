@@ -7,7 +7,14 @@ export interface BaseWebhookPayload {
   clientOrderId?: string;
 }
 
-export interface MarketOrderPayload extends BaseWebhookPayload {
+export interface ProtectiveExitFields {
+  takeProfit?: string;
+  stopLoss?: string;
+  takeProfitPercent?: number;
+  stopLossPercent?: number;
+}
+
+export interface MarketOrderPayload extends BaseWebhookPayload, ProtectiveExitFields {
   action: "market";
   side: OrderSide;
   size: string;
@@ -17,7 +24,7 @@ export interface MarketOrderPayload extends BaseWebhookPayload {
   marginMode?: "cross" | "isolated";
 }
 
-export interface LimitOrderPayload extends BaseWebhookPayload {
+export interface LimitOrderPayload extends BaseWebhookPayload, ProtectiveExitFields {
   action: "limit";
   side: OrderSide;
   size: string;
@@ -40,11 +47,17 @@ export interface CancelByCloidPayload extends BaseWebhookPayload {
   clientOrderId: string;
 }
 
+export interface ProtectPositionPayload extends BaseWebhookPayload, ProtectiveExitFields {
+  action: "protect";
+  size?: string;
+}
+
 export type WebhookPayload =
   | MarketOrderPayload
   | LimitOrderPayload
   | ClosePositionPayload
-  | CancelByCloidPayload;
+  | CancelByCloidPayload
+  | ProtectPositionPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -104,6 +117,23 @@ function parseMarginMode(value: unknown): "cross" | "isolated" | undefined {
   throw new Error('Field "marginMode" must be "cross" or "isolated".');
 }
 
+function parseProtectiveExits(raw: Record<string, unknown>): ProtectiveExitFields {
+  const result: ProtectiveExitFields = {};
+  for (const field of ["takeProfit", "stopLoss"] as const) {
+    const percentField = field === "takeProfit" ? "takeProfitPercent" : "stopLossPercent";
+    if (raw[field] !== undefined && raw[percentField] !== undefined) {
+      throw new Error(`Use either "${field}" or "${percentField}", not both.`);
+    }
+    if (raw[field] !== undefined) {
+      result[field] = parsePositiveDecimalString(raw[field], field);
+    }
+    if (raw[percentField] !== undefined) {
+      result[percentField] = Number(parsePositiveDecimalString(raw[percentField], percentField));
+    }
+  }
+  return result;
+}
+
 export function parseWebhookPayload(raw: unknown): WebhookPayload {
   if (!isRecord(raw)) {
     throw new Error("Webhook body must be a JSON object.");
@@ -125,6 +155,15 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
   }
 
   const action = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
+  const protectiveExits = parseProtectiveExits(raw);
+  if (Object.keys(protectiveExits).length > 0) {
+    if (action !== "market" && action !== "limit" && action !== "protect") {
+      throw new Error("Take-profit and stop-loss fields are only supported for market, limit, and protect alerts.");
+    }
+    if ((action === "market" || action === "limit") && raw.reduceOnly === true) {
+      throw new Error("Take-profit and stop-loss fields cannot be attached to a reduce-only order.");
+    }
+  }
 
   switch (action) {
     case "market":
@@ -140,6 +179,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
         leverage: parseOptionalPositiveNumber(raw.leverage, "leverage"),
         marginMode: parseMarginMode(raw.marginMode),
         clientOrderId,
+        ...protectiveExits,
       };
 
     case "limit": {
@@ -161,6 +201,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
         leverage: parseOptionalPositiveNumber(raw.leverage, "leverage"),
         marginMode: parseMarginMode(raw.marginMode),
         clientOrderId,
+        ...protectiveExits,
       };
     }
 
@@ -173,6 +214,23 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
         size: raw.size !== undefined ? parsePositiveDecimalString(raw.size, "size") : undefined,
         maxSlippage: parseOptionalMaxSlippage(raw.maxSlippage),
         clientOrderId,
+      };
+
+    case "protect":
+      if (Object.keys(protectiveExits).length === 0) {
+        throw new Error('Action "protect" requires takeProfit, stopLoss, takeProfitPercent, or stopLossPercent.');
+      }
+      if (raw.side !== undefined) {
+        throw new Error('Action "protect" infers the side from the open position; omit "side".');
+      }
+      return {
+        action: "protect",
+        secret,
+        alertId,
+        symbol,
+        size: raw.size !== undefined ? parsePositiveDecimalString(raw.size, "size") : undefined,
+        clientOrderId,
+        ...protectiveExits,
       };
 
     case "cancel_cloid":
@@ -188,6 +246,6 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
       };
 
     default:
-      throw new Error('Field "action" must be "market", "limit", "close", or "cancel_cloid".');
+      throw new Error('Field "action" must be "market", "limit", "close", "protect", or "cancel_cloid".');
   }
 }

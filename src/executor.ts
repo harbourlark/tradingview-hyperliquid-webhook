@@ -12,10 +12,36 @@ import {
   type SubmitMarketCloseRequest,
   type SubmitMarketOrderRequest,
   type UpdateLeverageRequest,
+  type AccountDexRequest,
+  type PerpAccountSummaryResponse,
+  type SubmitOrderRequest,
 } from "@siebly/hyperliquid-api";
+import {
+  BracketInputError,
+  hasProtectiveExits,
+  prepareEntryBrackets,
+  preparePositionExits,
+  type PreparedBrackets,
+  type ProtectiveExitPlan,
+} from "./bracket.js";
 import { simulateOrderBookFill, type OrderBookSimulation } from "./book.js";
 import type { ServerConfig } from "./config.js";
-import type { WebhookPayload } from "./schema.js";
+import type { WebhookPayload, ProtectPositionPayload } from "./schema.js";
+
+/** The exchange accepted at least part of a bracket request. Retrying could duplicate exposure. */
+export class PartialBracketError extends Error {
+  readonly statusCode = 422;
+  readonly code = "PARTIAL_BRACKET";
+
+  constructor(
+    message: string,
+    readonly orderResponse: ExchangeResponse<OrderResponseData>,
+    readonly protectiveExits: ProtectiveExitPlan,
+  ) {
+    super(message);
+    this.name = "PartialBracketError";
+  }
+}
 
 export type GuardrailCode = "COIN_NOT_ALLOWED" | "MAX_NOTIONAL_EXCEEDED" | "NOTIONAL_UNVERIFIED";
 
@@ -48,7 +74,7 @@ function findRejection(
 ): string | undefined {
   if (response.status === "err") return response.response;
   for (const status of response.response.data.statuses) {
-    if (typeof status === "object" && "error" in status) return status.error;
+    if (typeof status === "object" && status !== null && "error" in status) return status.error;
   }
   return undefined;
 }
@@ -80,6 +106,10 @@ export interface HyperliquidRestClientLike {
   cancelOrdersByClientOrderId(
     req: CancelOrdersByClientOrderIdRequest,
   ): Promise<ExchangeResponse<CancelResponseData>>;
+  /** Required for take-profit and stop-loss alerts. */
+  submitOrder?(req: SubmitOrderRequest): Promise<ExchangeResponse<OrderResponseData>>;
+  /** Required for protect alerts. */
+  getPerpAccountSummary?(params?: AccountDexRequest): Promise<PerpAccountSummaryResponse>;
 }
 
 export interface ExecutionResult {
@@ -92,6 +122,8 @@ export interface ExecutionResult {
   midPrice?: string;
   estimatedNotionalUsd?: number;
   orderBookSimulation?: OrderBookSimulation;
+  protectiveExits?: ProtectiveExitPlan;
+  warnings?: string[];
   leverageResponse?: ExchangeResponse;
   orderResponse?: ExchangeResponse<OrderResponseData> | ExchangeResponse<CancelResponseData>;
 }
@@ -144,6 +176,71 @@ export class HyperliquidWebhookExecutor {
     };
   }
 
+  private async executeProtect(
+    payload: ProtectPositionPayload,
+    resolved: ResolvedAsset,
+  ): Promise<ExecutionResult> {
+    if (!hasProtectiveExits(payload)) {
+      throw new WebhookInputError('Action "protect" requires takeProfit, stopLoss, takeProfitPercent, or stopLossPercent.');
+    }
+    if (!this.client.getPerpAccountSummary) {
+      throw new Error("The configured Hyperliquid client does not support getPerpAccountSummary.");
+    }
+    if (!this.config.dryRun && !this.client.submitOrder) {
+      throw new Error("The configured Hyperliquid client does not support submitOrder.");
+    }
+    if (
+      this.config.dryRun &&
+      this.client instanceof RestClient &&
+      !this.config.accountAddress
+    ) {
+      throw new WebhookInputError(
+        'Set HYPERLIQUID_ACCOUNT_ADDRESS to preview a "protect" alert using public account data.',
+      );
+    }
+
+    const dex = hip3Dex(resolved.canonicalName);
+    const summary = await this.client.getPerpAccountSummary({
+      ...(dex ? { dex } : {}),
+      ...(this.config.accountAddress ? { user: this.config.accountAddress } : {}),
+    });
+    const position = summary.assetPositions.find(
+      (entry) => entry.position.coin === resolved.canonicalName,
+    )?.position;
+    const mids = await this.client.getAllMids(dex ? { dex } : {});
+    const midPrice = mids[resolved.canonicalName];
+
+    let prepared: PreparedBrackets;
+    try {
+      prepared = preparePositionExits(
+        payload,
+        resolved,
+        midPrice !== undefined ? Number(midPrice) : undefined,
+        position?.szi ?? "0",
+      );
+    } catch (err) {
+      if (err instanceof BracketInputError) throw new WebhookInputError(err.message);
+      throw err;
+    }
+
+    const result: ExecutionResult = {
+      dryRun: this.config.dryRun,
+      network: this.config.testnet ? "testnet" : "mainnet",
+      action: "protect",
+      symbol: resolved.canonicalName,
+      assetIndex: resolved.assetId,
+      alertId: payload.alertId,
+      midPrice,
+      protectiveExits: prepared.plan,
+    };
+    if (!this.config.dryRun && this.client.submitOrder) {
+      const response = await this.client.submitOrder(prepared.request);
+      checkProtectiveResponse(response, prepared.plan, true);
+      result.orderResponse = response;
+    }
+    return result;
+  }
+
   async execute(payload: WebhookPayload): Promise<ExecutionResult> {
     this.assertCoinAllowed(payload.symbol);
 
@@ -168,6 +265,9 @@ export class HyperliquidWebhookExecutor {
     this.assertCoinAllowed(resolved.canonicalName);
 
     const network = this.config.testnet ? "testnet" : "mainnet";
+    if (payload.action === "protect") {
+      return this.executeProtect(payload, resolved);
+    }
 
     let midPrice: string | undefined;
     let estimatedNotionalUsd: number | undefined;
@@ -211,6 +311,41 @@ export class HyperliquidWebhookExecutor {
       }
     }
 
+    let brackets: PreparedBrackets | undefined;
+    if (payload.action === "market" || payload.action === "limit") {
+      if (hasProtectiveExits(payload)) {
+        if (!this.config.dryRun && !this.client.submitOrder) {
+          throw new Error("The configured Hyperliquid client does not support submitOrder.");
+        }
+        if (payload.action === "market" && (!this.config.dryRun || midPrice === undefined)) {
+          const dex = hip3Dex(resolved.canonicalName);
+          const mids = await this.client.getAllMids(dex ? { dex } : {});
+          midPrice = mids[resolved.canonicalName] ?? mids[payload.symbol];
+          const currentMid = Number(midPrice ?? 0);
+          if (Number.isFinite(currentMid) && currentMid > 0) {
+            this.assertWithinNotionalCap(Number(payload.size) * currentMid, payload.reduceOnly);
+          } else if (this.config.maxNotionalUsd > 0) {
+            throw new GuardrailError(
+              "NOTIONAL_UNVERIFIED",
+              `Could not estimate the USD notional for "${resolved.canonicalName}".`,
+            );
+          }
+        }
+        try {
+          brackets = prepareEntryBrackets(
+            payload,
+            resolved,
+            midPrice !== undefined ? Number(midPrice) : undefined,
+            this.config.defaultMaxSlippage,
+          );
+        } catch (err) {
+          if (err instanceof BracketInputError) throw new WebhookInputError(err.message);
+          throw err;
+        }
+      }
+    }
+    const bracketResult = brackets ? { protectiveExits: brackets.plan } : {};
+
     if (this.config.dryRun) {
       return {
         dryRun: true,
@@ -222,6 +357,7 @@ export class HyperliquidWebhookExecutor {
         midPrice,
         estimatedNotionalUsd,
         orderBookSimulation,
+        ...bracketResult,
       };
     }
 
@@ -239,6 +375,35 @@ export class HyperliquidWebhookExecutor {
     }
 
     let orderResponse: ExchangeResponse<OrderResponseData> | ExchangeResponse<CancelResponseData>;
+
+    if (brackets && this.client.submitOrder) {
+      const response = await this.client.submitOrder(brackets.request);
+      checkProtectiveResponse(response, brackets.plan, false);
+      const warnings: string[] = [];
+      if (response.status === "ok" && (payload.action === "limit" || payload.action === "market")) {
+        const parent = response.response.data?.statuses?.[0];
+        const immediate = payload.action === "market" || (payload.action === "limit" && !payload.postOnly && payload.timeInForce === "IOC");
+        if (immediate && parent && typeof parent === "object" && "filled" in parent && Number(parent.filled.totalSz) < Number(brackets.plan.size)) {
+          warnings.push(
+            "The entry was only partially filled. Attached take-profit and stop-loss orders activate when the entry fully fills. Check the position and open orders on Hyperliquid.",
+          );
+        }
+      }
+      return {
+        dryRun: false,
+        network,
+        action: payload.action,
+        symbol: resolved.canonicalName,
+        assetIndex: resolved.assetId,
+        alertId: payload.alertId,
+        midPrice,
+        estimatedNotionalUsd,
+        leverageResponse,
+        orderResponse: response,
+        protectiveExits: brackets.plan,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    }
 
     switch (payload.action) {
       case "market": {
@@ -306,5 +471,48 @@ export class HyperliquidWebhookExecutor {
       leverageResponse,
       orderResponse,
     };
+  }
+}
+
+function checkProtectiveResponse(
+  response: ExchangeResponse<OrderResponseData>,
+  plan: ProtectiveExitPlan,
+  standalone: boolean,
+): void {
+  if (response.status === "err") {
+    throw new ExchangeRejectionError(`Hyperliquid rejected the request: ${response.response}`);
+  }
+  const statuses = response.response.data?.statuses;
+  if (!statuses) {
+    throw new PartialBracketError(
+      "Hyperliquid did not return order statuses. Check the position and open orders before sending another alert.",
+      response,
+      plan,
+    );
+  }
+  const first = statuses[0];
+  if (!standalone && first && typeof first === "object" && "error" in first) {
+    throw new ExchangeRejectionError(`Hyperliquid rejected the entry order: ${first.error}`);
+  }
+  const errors = statuses.flatMap((status) =>
+    status && typeof status === "object" && "error" in status ? [status.error] : [],
+  );
+  if (errors.length > 0) {
+    if (standalone && errors.length === statuses.length) {
+      throw new ExchangeRejectionError(`Hyperliquid rejected the protect request: ${errors.join("; ")}`);
+    }
+    throw new PartialBracketError(
+      `Hyperliquid rejected part of the protective orders: ${errors.join("; ")}. Check the position and open orders before sending another alert.`,
+      response,
+      plan,
+    );
+  }
+  const expected = plan.exits.length + (standalone ? 0 : 1);
+  if (statuses.length < expected) {
+    throw new PartialBracketError(
+      "Hyperliquid returned fewer order statuses than expected. Check the position and open orders before sending another alert.",
+      response,
+      plan,
+    );
   }
 }

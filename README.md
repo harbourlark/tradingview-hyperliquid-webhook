@@ -19,6 +19,7 @@ A self-hosted TypeScript webhook server that receives TradingView alert payloads
 - [Programmatic usage](#programmatic-usage)
 - [HTTP API reference](#http-api-reference)
 - [TradingView alert JSON templates](#tradingview-alert-json-templates)
+- [Take-profit and stop-loss bracket orders](#take-profit-and-stop-loss-bracket-orders)
 - [Payload field reference](#payload-field-reference)
 - [Symbol names](#symbol-names)
 - [Configuration](#configuration)
@@ -47,6 +48,7 @@ tradingview-hyperliquid-webhook (node:http, strict TypeScript)
   |- resolveAsset() / getOrderBook() / getAllMids()
   |- updateLeverage()
   |- submitMarketOrder() / submitLimitOrder()
+  |- submitOrder() (entry with take-profit and stop-loss, position exits)
   |- submitMarketClose() / cancelOrdersByClientOrderId()
         |
         v
@@ -61,7 +63,8 @@ Hyperliquid (Testnet or Mainnet)
 - **Pre-trade guardrails**: constant-time shared-secret verification, optional `ALLOWED_IPS` filtering, optional `ALLOWED_COINS` allowlist, a 16 KB body size limit, and a configurable per-order USD notional cap (`MAX_ORDER_USD` or `MAX_NOTIONAL_USD`) returning HTTP `422` on guardrail rejections.
 - **Honest execution results**: when `DRY_RUN=false`, an order or cancel that Hyperliquid rejects inside the response (for example a minimum order value or post-only rejection) returns HTTP `422` with `EXCHANGE_REJECTED` instead of a misleading `200`.
 - **Observability and audit logging**: `GET /metrics` exposes server mode, uptime, active deduplication keys, and alert outcome counters; optional `ALERT_LOG_PATH` appends structured JSONL execution and rejection records.
-- **Order actions**: supports `market`, `limit`, `close`, and `cancel_cloid` alerts, plus optional `leverage` and `marginMode` (`cross` or `isolated`) updates.
+- **Order actions**: supports `market`, `limit`, `close`, `protect`, and `cancel_cloid` alerts, plus optional `leverage` and `marginMode` (`cross` or `isolated`) updates.
+- **Take-profit and stop-loss bracket orders**: attach fixed-price or percentage-based exits to a Hyperliquid market or limit entry in a single request, or add protective exits to an existing position, including HIP-3 perpetuals.
 - **Library or CLI**: run directly via `npx` or import `createWebhookServer` and `loadConfig` into an existing Node.js service.
 
 ## Install from npm
@@ -104,6 +107,8 @@ Check health and runtime counters:
 curl http://localhost:3000/health
 curl http://localhost:3000/metrics
 ```
+
+Take-profit, stop-loss, and `protect` alerts are available in the source repository. Run from source until these features are included in a future npm release.
 
 Run the unit suite and the live mainnet dry-run smoke check (no private key required):
 
@@ -367,11 +372,11 @@ Accepts a JSON alert payload (maximum 16 KB). Authenticate by setting the `X-Web
 | `403` | Client IP is not in `ALLOWED_IPS` |
 | `404` | Unknown route or unsupported HTTP method |
 | `409` | Duplicate alert ignored within `DEDUPE_WINDOW_MS` |
-| `422` | Rejected by pre-trade guardrail (`COIN_NOT_ALLOWED`, `MAX_NOTIONAL_EXCEEDED`, `NOTIONAL_UNVERIFIED`) or by Hyperliquid (`EXCHANGE_REJECTED`) |
+| `422` | Rejected by pre-trade guardrail (`COIN_NOT_ALLOWED`, `MAX_NOTIONAL_EXCEEDED`, `NOTIONAL_UNVERIFIED`) or by Hyperliquid (`EXCHANGE_REJECTED`, `PARTIAL_BRACKET`) |
 | `500` | Upstream request error, signing error, or unexpected failure |
 | `503` | `GET /health` failed to reach Hyperliquid |
 
-Requests that fail after passing deduplication release their deduplication key, so a corrected retry of the same alert is not treated as a duplicate.
+Requests that fail after passing deduplication release their deduplication key, so a corrected retry of the same alert is not treated as a duplicate. The exception is `PARTIAL_BRACKET`, which retains the key because part of the alert may already be live.
 
 ## TradingView alert JSON templates
 
@@ -493,24 +498,106 @@ payload = '{"secret":"replace-with-a-long-random-secret","alertId":"' + alertId 
 alert(payload, alert.freq_once_per_bar_close)
 ```
 
+## Take-profit and stop-loss bracket orders
+
+Add take-profit, stop-loss, or both to a `market` or `limit` alert. The server sends the entry and its exits together through `RestClient.submitOrder()` in [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api), using Hyperliquid's `normalTpsl` grouping. Each exit is a reduce-only order on the opposite side, with the same size as the entry.
+
+### Percentage-based bracket
+
+```json
+{
+  "secret": "replace-with-a-long-random-secret",
+  "alertId": "btc-bracket-{{time}}",
+  "action": "market",
+  "symbol": "BTC",
+  "side": "buy",
+  "size": "0.002",
+  "takeProfitPercent": 3,
+  "stopLossPercent": 1.5
+}
+```
+
+Both percentage fields use whole percentages, so `3` means 3%. A market entry calculates percentages from the current mid price, and a limit entry uses its limit price. Calculated trigger prices are rounded to the market's Hyperliquid price precision.
+
+### Fixed-price bracket on a limit entry
+
+```json
+{
+  "secret": "replace-with-a-long-random-secret",
+  "alertId": "eth-short-bracket-{{time}}",
+  "action": "limit",
+  "symbol": "ETH",
+  "side": "short",
+  "size": "0.05",
+  "price": "3000",
+  "takeProfit": "2850",
+  "stopLoss": "3100",
+  "clientOrderId": "0x00000000000000000000000000000001"
+}
+```
+
+For a long entry, take-profit must be above the reference price and stop-loss below it. For a short entry, the directions are reversed. Invalid levels return HTTP `400` before any leverage update or order is sent.
+
+### Protect an existing position
+
+Send a `protect` alert to add exits after an entry, including after a partial fill. The server reads the open position, including HIP-3 markets, and infers the exit direction. Omit `size` to use the entire current position size. The resulting orders have a fixed size.
+
+```json
+{
+  "secret": "replace-with-a-long-random-secret",
+  "alertId": "eth-protect-{{time}}",
+  "action": "protect",
+  "symbol": "ETH",
+  "takeProfitPercent": 2,
+  "stopLossPercent": 1
+}
+```
+
+Set `HYPERLIQUID_ACCOUNT_ADDRESS` to the main account address so the server can read public positions, including in dry-run mode. For `protect`, percentages are calculated from the current mid price, not the original entry price. These are independent reduce-only trigger orders: a `protect` alert does not replace or cancel existing exits, and filling one independent exit does not necessarily cancel the other.
+
+### Preview brackets without signing
+
+```bash
+npm run example:brackets
+npm run example:brackets -- --testnet BTC ETH
+npm run example:brackets -- BTC "xyz:AAPL"
+```
+
+The example starts a local dry-run server and previews a $100 long and short entry using public market data. The webhook response includes `result.protectiveExits` with the reference price, size, trigger prices, limit prices, and client order IDs in both dry-run and live mode.
+
+### Behaviour and cancellation
+
+- Hyperliquid triggers take-profit and stop-loss orders on the mark price. Each exit then places a market order with a 10% price boundary from its trigger price. `maxSlippage` controls only the market entry.
+- Attached exits activate when the entry fully fills. If a market or IOC entry reports a partial fill, the response includes a message in `result.warnings`; check the position and use `protect` to add exits to the remaining position if needed.
+- Cancelling an unfilled parent entry also cancels its attached exits. If you close a position with a `close` alert, check Hyperliquid and cancel any protective orders that remain.
+- If you supply a `clientOrderId`, the server derives repeatable client order IDs for both exits from it. Otherwise it generates random ones. Read `result.protectiveExits.exits[].clientOrderId` from the response or the `ALERT_LOG_PATH` audit log, and use a `cancel_cloid` alert to cancel an exit.
+- If Hyperliquid rejects a protective order after accepting the entry, the server returns HTTP `422` with `PARTIAL_BRACKET`, the exchange response, and the planned exits. It retains the deduplication key, because retrying could open a second position. Check your position and open orders on Hyperliquid before sending another alert with a new `alertId`.
+- Use a dedicated Hyperliquid API wallet with only the minimum permissions needed for trading, never your main wallet key. Restrict the webhook to TradingView's IP addresses with `ALLOWED_IPS`, and apply strict IP whitelists to any centralised exchange API keys used alongside it.
+
+Further reading: [Siebly Hyperliquid SDK documentation](https://docs.siebly.com/hyperliquid/) and [Hyperliquid's take-profit and stop-loss order rules](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/take-profit-and-stop-loss-orders-tp-sl).
+
 ## Payload field reference
 
 | Field | Applies to | Required | Notes |
 | --- | --- | --- | --- |
 | `secret` | all | yes, unless `X-Webhook-Secret` header is sent | Must match `WEBHOOK_SECRET` |
-| `action` | all | yes | `market`, `limit`, `close`, or `cancel_cloid` (case-insensitive) |
+| `action` | all | yes | `market`, `limit`, `close`, `protect`, or `cancel_cloid` (case-insensitive) |
 | `symbol` | all | yes | Hyperliquid coin name, see [Symbol names](#symbol-names) |
 | `alertId` | all | no | Non-empty string used as the deduplication key |
 | `clientOrderId` | all | yes for `cancel_cloid` | `0x` plus 32 hex characters; attached to the order as its cloid |
 | `side` | `market`, `limit` | yes | `buy`, `sell`, `long` (buy), or `short` (sell) |
 | `size` | `market`, `limit` | yes | Positive number or numeric string, in coin units |
-| `size` | `close` | no | Omit to close the whole position |
+| `size` | `close`, `protect` | no | Omit to close or protect the whole current position |
 | `price` | `limit` | yes | Positive number or numeric string |
 | `postOnly` | `limit` | no | Boolean; sends an ALO order and overrides `timeInForce` |
 | `timeInForce` | `limit` | no | `GTC` (default) or `IOC` |
 | `reduceOnly` | `market`, `limit` | no | Boolean; reduce-only orders skip the `MAX_ORDER_USD` cap |
 | `maxSlippage` | `market`, `close` | no | Fraction greater than 0 and below 1; defaults to `DEFAULT_MAX_SLIPPAGE` |
 | `leverage` | `market`, `limit` | no | Positive number; updates leverage before placing the order (live mode only) |
+| `takeProfit` | `market`, `limit`, `protect` | no | Absolute take-profit trigger price |
+| `stopLoss` | `market`, `limit`, `protect` | no | Absolute stop-loss trigger price |
+| `takeProfitPercent` | `market`, `limit`, `protect` | no | Take-profit distance in percent, for example `3` or `"3"`; do not combine with `takeProfit` |
+| `stopLossPercent` | `market`, `limit`, `protect` | no | Stop-loss distance in percent, for example `1.5` or `"1.5"`; do not combine with `stopLoss` |
 | `marginMode` | `market`, `limit` | no | `cross` (default) or `isolated`; used with `leverage` |
 
 `leverage`, `maxSlippage`, and boolean fields must be JSON numbers and booleans, not quoted strings.
@@ -565,6 +652,7 @@ If the direct TCP peer is a loopback or private address (for example a reverse p
 - **`422 COIN_NOT_ALLOWED`**: add the market symbol to `ALLOWED_COINS` or leave `ALLOWED_COINS` empty to allow all Hyperliquid perpetuals.
 - **`422 MAX_NOTIONAL_EXCEEDED`**: lower the alert `size`, mark closing orders with `"reduceOnly": true`, or raise `MAX_ORDER_USD` deliberately.
 - **`422 NOTIONAL_UNVERIFIED`**: the server could not find a reference price to check the notional cap, so it refused the order instead of skipping the cap. Retry later or send a limit alert with a price.
+- **`422 PARTIAL_BRACKET`**: check the position and open orders on Hyperliquid before sending another alert. See [Take-profit and stop-loss bracket orders](#take-profit-and-stop-loss-bracket-orders).
 - **`422 EXCHANGE_REJECTED`**: Hyperliquid accepted the request but rejected the order or cancel. The message includes the exchange reason, for example minimum order value, insufficient margin, post-only order would cross, or order not found for a cancel.
 - **`400 Unknown Hyperliquid market`**: the `symbol` is not a Hyperliquid coin name. See [Symbol names](#symbol-names).
 - **`400 ... is a Hyperliquid spot market`**: spot and outcome markets are not supported; use a perpetual coin name.
@@ -572,7 +660,7 @@ If the direct TCP peer is a loopback or private address (for example a reverse p
 - **`400 Request body too large`**: payloads above 16 KB are rejected; keep TradingView alert messages compact JSON.
 - **Symbol not found on testnet**: some mainnet perpetuals are not listed on Hyperliquid testnet; check `GET /health` and start with `BTC` or `ETH` first.
 - **TradingView says the webhook failed but nothing is logged**: TradingView must reach the server on port 80 or 443 over HTTPS. Check DNS, the TLS certificate, and reverse proxy routing to `/webhook`.
-- **Does dry-run check my account or positions?** No. Dry-run resolves the market and simulates `market` and `limit` alerts against the public L2 order book. `close` and `cancel_cloid` alerts only resolve the market in dry-run mode.
+- **Does dry-run check my account or positions?** Only for `protect` alerts, which read the public positions of `HYPERLIQUID_ACCOUNT_ADDRESS` without signing or submitting anything. Dry-run simulates `market` and `limit` alerts against the public L2 order book. `close` and `cancel_cloid` alerts only resolve the market in dry-run mode.
 - **Does `close` close only the size opened by the last alert?** No. Without `size`, `close` closes the entire open position for that coin. Use `"size"` for a partial close, or a reduce-only `market` alert.
 - **Is leverage updated in dry-run mode?** No. `leverage` and `marginMode` are applied only when `DRY_RUN=false`, before the order is placed.
 - **TradingView reports a timeout**: TradingView cancels webhook requests that take longer than three seconds. Dry-run and order requests normally finish well within that, but if the server is slow to reach Hyperliquid, check the logs. A retry of the same alert inside `DEDUPE_WINDOW_MS` is rejected with `409` rather than executed twice.
