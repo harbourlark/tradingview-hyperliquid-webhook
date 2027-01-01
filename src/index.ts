@@ -12,6 +12,8 @@ export {
   type ProtectiveExitPlan,
   type PreparedBrackets,
 } from "./bracket.js";
+export { planPosition, PositionInputError, type PositionPlan, type PositionOrder } from "./position.js";
+export type { SetPositionPayload } from "./schema.js";
 export { simulateOrderBookFill, type OrderBookSimulation } from "./book.js";
 export { loadConfig, type ServerConfig } from "./config.js";
 export { AlertDeduplicator, buildDedupeKey, type DedupeDecision } from "./dedupe.js";
@@ -20,6 +22,8 @@ export {
   GuardrailError,
   HyperliquidWebhookExecutor,
   PartialBracketError,
+  PartialPositionError,
+  type PositionExecution,
   WebhookInputError,
   type ExecutionResult,
   type GuardrailCode,

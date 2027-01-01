@@ -1,4 +1,5 @@
 import type { ProtectiveExit } from "./bracket.js";
+import type { PositionExecution } from "./executor.js";
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -25,6 +26,7 @@ export interface AlertLogEntry {
   spreadBps?: number;
   estimatedSlippageBps?: number;
   protectiveExits?: ProtectiveExit[];
+  position?: PositionExecution;
   warnings?: string[];
   code?: string;
   error?: string;

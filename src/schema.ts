@@ -1,4 +1,5 @@
 import type { OrderSide } from "@siebly/hyperliquid-api";
+import { parseSignedDecimal } from "./position.js";
 
 export interface BaseWebhookPayload {
   secret?: string;
@@ -52,7 +53,20 @@ export interface ProtectPositionPayload extends BaseWebhookPayload, ProtectiveEx
   size?: string;
 }
 
+export interface SetPositionPayload extends BaseWebhookPayload, ProtectiveExitFields {
+  action: "set_position";
+  targetSize?: string;
+  targetNotionalUsd?: string;
+  targetEquityPercent?: string;
+  tolerancePercent?: number;
+  cancelOpenOrders?: boolean;
+  maxSlippage?: number;
+  leverage?: number;
+  marginMode?: "cross" | "isolated";
+}
+
 export type WebhookPayload =
+  | SetPositionPayload
   | MarketOrderPayload
   | LimitOrderPayload
   | ClosePositionPayload
@@ -157,7 +171,7 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
   const action = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
   const protectiveExits = parseProtectiveExits(raw);
   if (Object.keys(protectiveExits).length > 0) {
-    if (action !== "market" && action !== "limit" && action !== "protect") {
+    if (action !== "market" && action !== "limit" && action !== "protect" && action !== "set_position") {
       throw new Error("Take-profit and stop-loss fields are only supported for market, limit, and protect alerts.");
     }
     if ((action === "market" || action === "limit") && raw.reduceOnly === true) {
@@ -165,7 +179,68 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
     }
   }
 
+  const targetFields = ["targetSize", "targetNotionalUsd", "targetEquityPercent"] as const;
+  if (action !== "set_position") {
+    for (const field of [...targetFields, "tolerancePercent", "cancelOpenOrders"]) {
+      if (raw[field] !== undefined) {
+        throw new Error(`Field "${field}" is only supported for set_position alerts.`);
+      }
+    }
+  }
+
   switch (action) {
+    case "set_position": {
+      const supplied = targetFields.filter((field) => raw[field] !== undefined);
+      if (supplied.length !== 1) {
+        throw new Error('Action "set_position" requires exactly one of targetSize, targetNotionalUsd, or targetEquityPercent.');
+      }
+      for (const field of ["size", "side", "reduceOnly", "price", "postOnly", "timeInForce"]) {
+        if (raw[field] !== undefined) {
+          throw new Error(`Field "${field}" is not supported for set_position alerts.`);
+        }
+      }
+      if (raw.clientOrderId !== undefined && clientOrderId === undefined) {
+        throw new Error('Field "clientOrderId" must be 0x followed by 32 hex characters (128 bits).');
+      }
+      const field = supplied[0];
+      if (!field) throw new Error("A target position is required.");
+      const target = parseSignedDecimal(raw[field], field);
+      const protection = parseProtectiveExits(raw);
+      if (target === "0" && Object.keys(protection).length > 0) {
+        throw new Error("A zero target cannot have take-profit or stop-loss orders.");
+      }
+      let tolerancePercent: number | undefined;
+      if (raw.tolerancePercent !== undefined) {
+        const v = raw.tolerancePercent;
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v >= 100) {
+          throw new Error('Field "tolerancePercent" must be a number from 0 up to, but not including, 100.');
+        }
+        tolerancePercent = v;
+      }
+      const leverage = parseOptionalPositiveNumber(raw.leverage, "leverage");
+      if (leverage !== undefined && !Number.isSafeInteger(leverage)) {
+        throw new Error('Field "leverage" must be a positive integer for set_position alerts.');
+      }
+      const marginMode = parseMarginMode(raw.marginMode);
+      if (marginMode !== undefined && leverage === undefined) {
+        throw new Error('Field "marginMode" requires "leverage" for set_position alerts.');
+      }
+      return {
+        action: "set_position",
+        secret,
+        alertId,
+        symbol,
+        clientOrderId,
+        [field]: target,
+        tolerancePercent,
+        cancelOpenOrders: parseOptionalBoolean(raw.cancelOpenOrders, "cancelOpenOrders"),
+        maxSlippage: parseOptionalMaxSlippage(raw.maxSlippage),
+        leverage,
+        marginMode,
+        ...protection,
+      };
+    }
+
     case "market":
       return {
         action: "market",
@@ -246,6 +321,6 @@ export function parseWebhookPayload(raw: unknown): WebhookPayload {
       };
 
     default:
-      throw new Error('Field "action" must be "market", "limit", "close", "protect", or "cancel_cloid".');
+      throw new Error('Field "action" must be "market", "limit", "close", "protect", "set_position", or "cancel_cloid".');
   }
 }

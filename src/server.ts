@@ -7,6 +7,7 @@ import {
   GuardrailError,
   HyperliquidWebhookExecutor,
   PartialBracketError,
+  PartialPositionError,
   WebhookInputError,
 } from "./executor.js";
 import type { ProtectiveExit } from "./bracket.js";
@@ -230,6 +231,7 @@ export function createWebhookServer(
           spreadBps: result.orderBookSimulation?.spreadBps,
           estimatedSlippageBps: result.orderBookSimulation?.estimatedSlippageBps,
           ...(exitLogs ? { protectiveExits: exitLogs } : {}),
+          ...(result.position ? { position: result.position } : {}),
           ...(result.warnings ? { warnings: result.warnings } : {}),
         }),
       );
@@ -249,6 +251,7 @@ export function createWebhookServer(
         spreadBps: result.orderBookSimulation?.spreadBps,
         estimatedSlippageBps: result.orderBookSimulation?.estimatedSlippageBps,
         ...(exitLogs ? { protectiveExits: exitLogs } : {}),
+        ...(result.position ? { position: result.position } : {}),
         ...(result.warnings ? { warnings: result.warnings } : {}),
       });
       sendJson(res, 200, { ok: true, dedupeKey: dedupeDecision.key, result });
@@ -290,6 +293,31 @@ export function createWebhookServer(
           error: err.message,
           protectiveExits: err.protectiveExits,
           orderResponse: err.orderResponse,
+        });
+        return;
+      }
+
+      if (err instanceof PartialPositionError) {
+        // Retain the deduplication key because an exchange request may already have taken effect.
+        metrics.record("failed");
+        const failure = {
+          ts,
+          event: "webhook_failed" as const,
+          clientIp,
+          action: payload.action,
+          symbol: payload.symbol,
+          alertId: payload.alertId,
+          code: err.code,
+          error: err.message,
+          position: err.position,
+        };
+        console.error(JSON.stringify(failure));
+        await alertLogger.log({ ...failure, statusCode: err.statusCode, dedupeKey: dedupeDecision.key });
+        sendJson(res, err.statusCode, {
+          ok: false,
+          code: err.code,
+          error: err.message,
+          position: err.position,
         });
         return;
       }

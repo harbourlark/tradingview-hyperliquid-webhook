@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `set_position` alerts for TradingView strategies, targeting a signed coin quantity, USD notional or percentage of account value on default and HIP-3 perpetuals. Supports adjustment tolerance, two-step reversals, optional cancellation of existing orders and protective exits for the resulting position.
+- Live alerts on the same executor now run sequentially. Added `examples/target-position-dry-run.mjs`.
+
 - Added fixed-price and percentage-based take-profit and stop-loss exits for `market` and `limit` alerts, submitted as one `normalTpsl` request, with dry-run previews and audit logging.
 - Added the `protect` action to place reduce-only take-profit and stop-loss orders for an existing perpetual position, including HIP-3 markets.
 - Added `PARTIAL_BRACKET` responses and partial-fill warnings, plus `examples/bracket-dry-run.mjs`.
