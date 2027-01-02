@@ -14,7 +14,8 @@
     "example:brackets": "tsc && node examples/bracket-dry-run.mjs",
     "example:positions": "tsc && node examples/target-position-dry-run.mjs",
     "prepublishOnly": "npm run typecheck && npm run build",
-    "example:reconciliation": "tsc && node examples/reconciliation.mjs"
+    "example:reconciliation": "tsc && node examples/reconciliation.mjs",
+    "example:notifications": "tsc && node examples/notifications-dry-run.mjs"
   },
   "keywords": [
     "hyperliquid",

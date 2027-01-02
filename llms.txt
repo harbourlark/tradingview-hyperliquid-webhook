@@ -25,6 +25,8 @@ npm install tradingview-hyperliquid-webhook
 - `src/logger.ts`: Alert history storage, filtering and CSV export
 - `src/reconciliation.ts`: Read-only matching of recorded alerts to Hyperliquid orders and fills
 - `src/audit-api.ts`: Authenticated `/alerts` and `/reconciliation` endpoints
+- `src/notifications.ts`: Optional Discord, Slack, Telegram and HMAC-signed webhook notifications for TradingView alerts
+- `examples/notifications-dry-run.mjs`: Live public market data dry run with a local signed notification receiver (`npm run example:notifications`)
 - `examples/reconciliation.mjs`: Read-only order and fill reconciliation (`npm run example:reconciliation`)
 
 ## Active Siebly TypeScript SDKs (all 10)

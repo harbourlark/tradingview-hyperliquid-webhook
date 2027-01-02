@@ -3,6 +3,20 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.js";
 import { createWebhookServer, PACKAGE_VERSION } from "./server.js";
+import { getNotifier } from "./notifications.js";
+
+export {
+  AlertNotifier,
+  formatNotification,
+  loadNotificationConfig,
+  signNotification,
+  verifyNotification,
+  type NotificationConfig,
+  type NotificationDelivery,
+  type NotificationRecord,
+  type NotificationChannel,
+  type NotificationEvent,
+} from "./notifications.js";
 
 export {
   prepareEntryBrackets,
@@ -87,7 +101,15 @@ if (isMainModule()) {
 
   const shutdown = (signal: string) => {
     console.log(JSON.stringify({ ts: new Date().toISOString(), event: "server_stopping", signal }));
-    server.close(() => process.exit(0));
+    server.close(() => {
+      const notifier = getNotifier(server);
+      if (!notifier?.enabled) process.exit(0);
+      const timer = setTimeout(() => process.exit(0), 10000);
+      void notifier.close().finally(() => {
+        clearTimeout(timer);
+        process.exit(0);
+      });
+    });
   };
 
   process.on("SIGINT", () => shutdown("SIGINT"));

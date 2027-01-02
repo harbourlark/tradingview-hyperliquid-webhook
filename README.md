@@ -22,6 +22,7 @@ A self-hosted TypeScript webhook server that receives TradingView alert payloads
 - [Take-profit and stop-loss bracket orders](#take-profit-and-stop-loss-bracket-orders)
 - [TradingView target position alerts](#tradingview-target-position-alerts)
 - [Alert history and fill reconciliation](#alert-history-and-fill-reconciliation)
+- [TradingView alert notifications for Discord, Slack and Telegram](#tradingview-alert-notifications-for-discord-slack-and-telegram)
 - [Payload field reference](#payload-field-reference)
 - [Symbol names](#symbol-names)
 - [Configuration](#configuration)
@@ -66,6 +67,7 @@ Hyperliquid (Testnet or Mainnet)
 - **Honest execution results**: when `DRY_RUN=false`, an order or cancel that Hyperliquid rejects inside the response (for example a minimum order value or post-only rejection) returns HTTP `422` with `EXCHANGE_REJECTED` instead of a misleading `200`.
 - **Observability and audit logging**: `GET /metrics` exposes server mode, uptime, active deduplication keys, and alert outcome counters; optional `ALERT_LOG_PATH` appends structured JSONL execution and rejection records.
 - **Alert history and reconciliation**: authenticated endpoints filter and export alert history and match recorded orders to Hyperliquid order statuses and fills.
+- **Alert notifications**: optional Discord, Slack and Telegram messages and signed outgoing webhooks for processed, rejected and failed alerts.
 - **Order actions**: supports `market`, `limit`, `close`, `protect`, `set_position`, and `cancel_cloid` alerts, plus optional `leverage` and `marginMode` (`cross` or `isolated`) updates.
 - **Take-profit and stop-loss bracket orders**: attach fixed-price or percentage-based exits to a Hyperliquid market or limit entry in a single request, or add protective exits to an existing position, including HIP-3 perpetuals.
 - **Library or CLI**: run directly via `npx` or import `createWebhookServer` and `loadConfig` into an existing Node.js service.
@@ -701,6 +703,88 @@ HYPERLIQUID_ACCOUNT_ADDRESS=<public-account-address> npm run example:reconciliat
 
 Without `ALERT_LOG_PATH`, the example reads three recent public orders from that account. With `ALERT_LOG_PATH`, it reads the existing log without changing it.
 
+## TradingView alert notifications for Discord, Slack and Telegram
+
+The server can send the outcome of authenticated TradingView alerts to Discord, Slack, Telegram and your own signed webhook. Configure any combination of these destinations in the server environment. Notifications are disabled until a destination is set.
+
+```sh
+export NOTIFY_DISCORD_WEBHOOK_URL='https://discord.com/api/webhooks/...'
+export NOTIFY_SLACK_WEBHOOK_URL='https://hooks.slack.com/services/...'
+export NOTIFY_TELEGRAM_BOT_TOKEN='YOUR_BOT_TOKEN'
+export NOTIFY_TELEGRAM_CHAT_ID='YOUR_CHAT_ID'
+export NOTIFY_WEBHOOK_URL='https://example.com/tradingview-alerts'
+export NOTIFY_WEBHOOK_SECRET='replace-with-a-separate-long-random-secret'
+export NOTIFY_EVENTS='webhook_executed,webhook_failed,webhook_guardrail_rejected'
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NOTIFY_DISCORD_WEBHOOK_URL` | empty | Discord incoming webhook URL. Messages do not trigger user or role mentions. |
+| `NOTIFY_SLACK_WEBHOOK_URL` | empty | Slack incoming webhook URL |
+| `NOTIFY_TELEGRAM_BOT_TOKEN`, `NOTIFY_TELEGRAM_CHAT_ID` | empty | Telegram bot token and destination chat ID; set both together |
+| `NOTIFY_WEBHOOK_URL` | empty | Your HTTPS receiver for JSON notifications |
+| `NOTIFY_WEBHOOK_SECRET` | empty | Required with `NOTIFY_WEBHOOK_URL`; at least 16 characters. Use a different value from `WEBHOOK_SECRET`. |
+| `NOTIFY_EVENTS` | `webhook_executed,webhook_failed,webhook_guardrail_rejected` | Comma-separated events. Additional values: `webhook_duplicate` and `webhook_invalid_payload` for authenticated alerts rejected during execution. |
+| `NOTIFY_INCLUDE_DRY_RUN` | `true` | Set to `false` to send notifications only for live alerts |
+| `NOTIFY_MAX_ATTEMPTS` | `3` | Attempts per delivery, from 1 to 5 |
+| `NOTIFY_TIMEOUT_MS` | `5000` | Timeout per request, from 100 to 30000 milliseconds |
+
+Destination URLs must use HTTPS, except loopback URLs for local testing. Treat chat webhook URLs and bot tokens as secrets. Each Hyperliquid API wallet used by the server should have only the minimum trading permissions required, and any centralised exchange API keys should use strict IP whitelists.
+
+Notifications run in the background, with a separate ordered queue of up to 100 pending messages per destination. A failed notification does not change the response to TradingView and never resubmits an order. The server retries network errors, timeouts, HTTP 408, HTTP 429 and HTTP 5xx responses, respecting `Retry-After` delays of up to 60 seconds. Redirects are not followed. Requests rejected for authentication are not sent to any notification destination.
+
+Messages include the market, action, network, dry-run or live mode, recorded order IDs and errors. They omit the originating IP address and account address and redact configured secrets. On SIGINT or SIGTERM, the CLI waits up to 10 seconds for pending notifications after closing the HTTP server.
+
+### Inspect and retry notification deliveries
+
+```sh
+curl -H "X-Webhook-Secret: $AUDIT_SECRET" \
+  'http://127.0.0.1:3000/notifications?channel=discord&status=failed&limit=20'
+
+# Retry notification delivery using the delivery id, not the alert record id
+curl -X POST -H "X-Webhook-Secret: $AUDIT_SECRET" \
+  'http://127.0.0.1:3000/notifications/DELIVERY_ID/retry'
+```
+
+These endpoints use `AUDIT_SECRET`, or `WEBHOOK_SECRET` if no audit secret is set. The list is newest first. Pending deliveries and the latest 200 completed deliveries are kept in memory and are lost when the process restarts.
+
+### Verify a signed notification
+
+The custom receiver gets a JSON object containing `type`, `deliveryId` and `data`. `data.id` is the alert record ID, which you can use with `GET /alerts`. Retries keep the same `deliveryId`, also sent as `X-TradingView-Delivery`; use it to discard duplicate deliveries.
+
+`X-TradingView-Signature` is `sha256=` followed by the HMAC-SHA256 of the `X-TradingView-Timestamp` header, a full stop and the raw request body. Verify the raw body before parsing it. The receiver below rejects signatures whose timestamps differ from the current time by more than five minutes.
+
+```js
+import { createServer } from "node:http";
+import { verifyNotification } from "tradingview-hyperliquid-webhook";
+
+createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  const valid = verifyNotification(
+    raw,
+    String(req.headers["x-tradingview-timestamp"] ?? ""),
+    String(req.headers["x-tradingview-signature"] ?? ""),
+    process.env.NOTIFY_WEBHOOK_SECRET ?? "",
+  );
+  if (!valid) {
+    res.writeHead(401);
+    res.end();
+    return;
+  }
+  console.log(JSON.parse(raw));
+  res.writeHead(204);
+  res.end();
+}).listen(4000, "127.0.0.1");
+```
+
+To send dry-run alerts using live Hyperliquid market data to a local signed receiver, run from a source checkout:
+
+```sh
+npm run example:notifications
+```
+
 ## Payload field reference
 
 | Field | Applies to | Required | Notes |
@@ -756,6 +840,8 @@ Without `ALERT_LOG_PATH`, the example reads three recent public orders from that
 | `ALERT_LOG_PATH` | `` | Optional file path for structured JSONL alert and execution logs |
 | `AUDIT_SECRET` | `` | Optional separate secret for alert history and reconciliation endpoints; defaults to `WEBHOOK_SECRET` |
 | `DEFAULT_MAX_SLIPPAGE` | `0.01` | Fallback slippage fraction for market orders and closes |
+
+See [TradingView alert notifications](#tradingview-alert-notifications-for-discord-slack-and-telegram) for the optional `NOTIFY_*` variables.
 
 Boolean variables accept `true`, `1`, `yes`, `false`, `0`, or `no`.
 

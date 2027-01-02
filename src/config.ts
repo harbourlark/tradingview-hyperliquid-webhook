@@ -1,4 +1,7 @@
+import { loadNotificationConfig, type NotificationConfig } from "./notifications.js";
+
 export interface ServerConfig {
+  notifications?: NotificationConfig;
   host: string;
   port: number;
   webhookSecret: string;
@@ -58,7 +61,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const maxOrderRaw = env.MAX_ORDER_USD?.trim() ? env.MAX_ORDER_USD : env.MAX_NOTIONAL_USD;
   const maxOrderName = env.MAX_ORDER_USD?.trim() ? "MAX_ORDER_USD" : "MAX_NOTIONAL_USD";
 
+  const notifications = loadNotificationConfig(env);
+
   return {
+    ...(notifications ? { notifications } : {}),
     host: env.HOST?.trim() || "0.0.0.0",
     port: parseNumber(env.PORT, 3000, "PORT"),
     webhookSecret,
