@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added authenticated `GET /alerts`, `GET /alerts/:id/reconciliation` and `GET /reconciliation` endpoints for filtering alert history, matching live alerts to Hyperliquid orders and fills, and exporting CSV. Added optional `AUDIT_SECRET` and `examples/reconciliation.mjs`.
+
 - Added `set_position` alerts for TradingView strategies, targeting a signed coin quantity, USD notional or percentage of account value on default and HIP-3 perpetuals. Supports adjustment tolerance, two-step reversals, optional cancellation of existing orders and protective exits for the resulting position.
 - Live alerts on the same executor now run sequentially. Added `examples/target-position-dry-run.mjs`.
 

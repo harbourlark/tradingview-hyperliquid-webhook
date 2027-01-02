@@ -22,6 +22,10 @@ npm install tradingview-hyperliquid-webhook
 - `examples/bracket-dry-run.mjs`: Public dry-run preview of bracket alerts (`npm run example:brackets`)
 - `src/position.ts`: Target-position calculation for `set_position` alerts
 - `examples/target-position-dry-run.mjs`: Read-only preview of target-position alerts (`npm run example:positions`)
+- `src/logger.ts`: Alert history storage, filtering and CSV export
+- `src/reconciliation.ts`: Read-only matching of recorded alerts to Hyperliquid orders and fills
+- `src/audit-api.ts`: Authenticated `/alerts` and `/reconciliation` endpoints
+- `examples/reconciliation.mjs`: Read-only order and fill reconciliation (`npm run example:reconciliation`)
 
 ## Active Siebly TypeScript SDKs (all 10)
 

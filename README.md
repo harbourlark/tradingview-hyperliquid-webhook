@@ -21,6 +21,7 @@ A self-hosted TypeScript webhook server that receives TradingView alert payloads
 - [TradingView alert JSON templates](#tradingview-alert-json-templates)
 - [Take-profit and stop-loss bracket orders](#take-profit-and-stop-loss-bracket-orders)
 - [TradingView target position alerts](#tradingview-target-position-alerts)
+- [Alert history and fill reconciliation](#alert-history-and-fill-reconciliation)
 - [Payload field reference](#payload-field-reference)
 - [Symbol names](#symbol-names)
 - [Configuration](#configuration)
@@ -64,6 +65,7 @@ Hyperliquid (Testnet or Mainnet)
 - **Pre-trade guardrails**: constant-time shared-secret verification, optional `ALLOWED_IPS` filtering, optional `ALLOWED_COINS` allowlist, a 16 KB body size limit, and a configurable per-order USD notional cap (`MAX_ORDER_USD` or `MAX_NOTIONAL_USD`) returning HTTP `422` on guardrail rejections.
 - **Honest execution results**: when `DRY_RUN=false`, an order or cancel that Hyperliquid rejects inside the response (for example a minimum order value or post-only rejection) returns HTTP `422` with `EXCHANGE_REJECTED` instead of a misleading `200`.
 - **Observability and audit logging**: `GET /metrics` exposes server mode, uptime, active deduplication keys, and alert outcome counters; optional `ALERT_LOG_PATH` appends structured JSONL execution and rejection records.
+- **Alert history and reconciliation**: authenticated endpoints filter and export alert history and match recorded orders to Hyperliquid order statuses and fills.
 - **Order actions**: supports `market`, `limit`, `close`, `protect`, `set_position`, and `cancel_cloid` alerts, plus optional `leverage` and `marginMode` (`cross` or `isolated`) updates.
 - **Take-profit and stop-loss bracket orders**: attach fixed-price or percentage-based exits to a Hyperliquid market or limit entry in a single request, or add protective exits to an existing position, including HIP-3 perpetuals.
 - **Library or CLI**: run directly via `npx` or import `createWebhookServer` and `loadConfig` into an existing Node.js service.
@@ -109,7 +111,7 @@ curl http://localhost:3000/health
 curl http://localhost:3000/metrics
 ```
 
-Take-profit, stop-loss, and `protect` alerts are available in the source repository. Run from source until these features are included in a future npm release.
+Take-profit, stop-loss, `protect` alerts, alert history and fill reconciliation are available in the source repository. Run from source until these features are included in a future npm release.
 
 Run the unit suite and the live mainnet dry-run smoke check (no private key required):
 
@@ -636,6 +638,69 @@ HYPERLIQUID_ACCOUNT_ADDRESS=0x0000000000000000000000000000000000000001 npm run e
 
 Without an account address, the example uses live public market data and a simulated ETH position of 0.02 ETH. With an account address, it reads that account's public positions. Both modes are dry runs. See the [Siebly Hyperliquid SDK documentation](https://docs.siebly.com/hyperliquid/) and [Siebly](https://siebly.com) for other exchange SDKs.
 
+## Alert history and fill reconciliation
+
+The server keeps the latest 500 alert records in memory. Set `ALERT_LOG_PATH` to retain records across restarts. Each new record has a unique `id`, returned to the sender of a successful alert in the `X-Alert-Record-ID` response header.
+
+- `GET /alerts` lists alert records, newest first.
+- `GET /alerts/:id/reconciliation` reads the current Hyperliquid order status and fills for one record.
+- `GET /reconciliation` reconciles a page of alert records and includes totals.
+
+All three endpoints require the `X-Webhook-Secret` header. Set `AUDIT_SECRET` to a separate long random value to use a different secret for reading history. Otherwise, these endpoints accept `WEBHOOK_SECRET`. Secrets in query parameters are not accepted.
+
+```bash
+export ALERT_LOG_PATH=./logs/alerts.jsonl
+export AUDIT_SECRET=<long-random-secret>
+```
+
+Set these variables before starting the server. With `ALERT_LOG_PATH` configured and the server running:
+
+```bash
+# List recent BTC alerts
+curl -H "X-Webhook-Secret: $AUDIT_SECRET" \
+  "http://localhost:3000/alerts?symbol=BTC&limit=20"
+
+# Reconcile one record using the id returned by /alerts
+curl -H "X-Webhook-Secret: $AUDIT_SECRET" \
+  "http://localhost:3000/alerts/<record-id>/reconciliation"
+
+# Download recent live-alert reconciliation results as CSV
+curl -H "X-Webhook-Secret: $AUDIT_SECRET" \
+  "http://localhost:3000/reconciliation?mode=live&limit=10&format=csv" \
+  -o reconciliation.csv
+```
+
+`/alerts` and `/reconciliation` accept these query parameters:
+
+| Parameter | Description |
+| --- | --- |
+| `symbol` | Exact market name, case-insensitive, including HIP-3 names such as `xyz:AAPL` |
+| `alertId` | Exact TradingView alert ID supplied in the alert body |
+| `event` | `webhook_executed`, `webhook_duplicate`, `webhook_guardrail_rejected`, `webhook_failed`, `webhook_auth_rejected` or `webhook_invalid_payload` |
+| `mode` | `live` or `dry-run` |
+| `from`, `to` | Inclusive start and exclusive end, as a UTC date (`YYYY-MM-DD`) or an ISO 8601 timestamp with a time zone |
+| `limit` | Page size. History defaults to 50 (maximum 200). Reconciliation defaults to 10 (maximum 25) |
+| `offset` | Number of newest matching records to skip, up to 5000. Use the returned `nextOffset` to read the next page |
+| `format` | `json` (default) or `csv`. A CSV response contains the requested page |
+
+For records beyond an offset of 5000, narrow the time range with `from` and `to`. CSV responses include `X-Next-Offset` when more records remain. Invalid or truncated JSONL lines are skipped and counted in `malformedLines`.
+
+Reconciliation requires `HYPERLIQUID_ACCOUNT_ADDRESS`, the public address of the trading account, and uses only public read requests through `@siebly/hyperliquid-api`. It works while the server is in dry-run mode. The report includes each order's current status, remaining size, individual fills, average fill price, filled notional and closed PnL. Protective child orders are included when Hyperliquid returns their identifiers.
+
+Fills are matched by order ID and market. If a live request fails without returning an order ID, the server can look up the `clientOrderId` supplied in that alert. Dry runs, duplicate alerts and cancellation alerts are not matched. Records from another network or account return `context_mismatch`. Older log records can still be listed, but most older records do not contain the order IDs needed for reconciliation.
+
+`slippageBps` compares the average fill price with the midpoint recorded when the alert was processed. A positive value means the buy filled above that midpoint or the sell filled below it. It is omitted when no midpoint was recorded and for protective exits.
+
+Hyperliquid only makes the 10,000 most recent fills available for an account. Each report reads up to 10 pages of 2,000 fills. `fillsTruncated: true` means the pagination limit or timestamps prevented the server from reading every fill in the requested range; reconcile a smaller selection using the time filters.
+
+Run the read-only example against mainnet, or add `--testnet` after `--`:
+
+```bash
+HYPERLIQUID_ACCOUNT_ADDRESS=<public-account-address> npm run example:reconciliation
+```
+
+Without `ALERT_LOG_PATH`, the example reads three recent public orders from that account. With `ALERT_LOG_PATH`, it reads the existing log without changing it.
+
 ## Payload field reference
 
 | Field | Applies to | Required | Notes |
@@ -689,6 +754,7 @@ Without an account address, the example uses live public market data and a simul
 | `MAX_ORDER_USD` | `500` | Per-order USD notional cap for non-reduce-only orders (`0` disables; alias: `MAX_NOTIONAL_USD`) |
 | `DEDUPE_WINDOW_MS` | `60000` | Deduplication window in milliseconds (`0` disables) |
 | `ALERT_LOG_PATH` | `` | Optional file path for structured JSONL alert and execution logs |
+| `AUDIT_SECRET` | `` | Optional separate secret for alert history and reconciliation endpoints; defaults to `WEBHOOK_SECRET` |
 | `DEFAULT_MAX_SLIPPAGE` | `0.01` | Fallback slippage fraction for market orders and closes |
 
 Boolean variables accept `true`, `1`, `yes`, `false`, `0`, or `no`.
@@ -702,6 +768,7 @@ Boolean variables accept `true`, `1`, `yes`, `false`, `0`, or `no`.
 - **Webhook secret**: use a long random `WEBHOOK_SECRET`, keep it out of source control, and rotate it if an alert message or log is exposed. Prefer HTTPS everywhere so the secret in the alert body is encrypted in transit.
 - **Guardrails**: keep `ALLOWED_COINS`, `MAX_ORDER_USD`, and `DEDUPE_WINDOW_MS` enabled. Restrict trading to the markets your alerts use, cap per-order notional, and leave deduplication active to guard against webhook retries.
 - **Private endpoints**: `GET /health` and `GET /metrics` are not authenticated. Do not expose them publicly through the reverse proxy.
+- **Alert history**: set a separate `AUDIT_SECRET` and keep `/alerts` and `/reconciliation` on a private network or behind your own access controls. These endpoints require authentication, but `ALLOWED_IPS` applies only to `POST /webhook`, allowing operators to read history when that list contains TradingView delivery addresses. Audit logs contain account addresses, client IP addresses and order details; restrict access to the log file.
 
 ### How `ALLOWED_IPS` reads the client IP
 

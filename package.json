@@ -13,7 +13,8 @@
     "smoke": "node examples/smoke-webhook.mjs",
     "example:brackets": "tsc && node examples/bracket-dry-run.mjs",
     "example:positions": "tsc && node examples/target-position-dry-run.mjs",
-    "prepublishOnly": "npm run typecheck && npm run build"
+    "prepublishOnly": "npm run typecheck && npm run build",
+    "example:reconciliation": "tsc && node examples/reconciliation.mjs"
   },
   "keywords": [
     "hyperliquid",

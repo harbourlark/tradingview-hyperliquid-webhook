@@ -29,7 +29,25 @@ export {
   type GuardrailCode,
   type HyperliquidRestClientLike,
 } from "./executor.js";
-export { AlertLogger, type AlertLogEntry } from "./logger.js";
+export {
+  AlertLogger,
+  AlertHistoryQueryError,
+  historyToCsv,
+  parseAlertHistoryQuery,
+  type AlertLogEntry,
+  type AlertHistoryQuery,
+  type AlertHistoryPage,
+  type RecordedOrder,
+} from "./logger.js";
+export {
+  AlertReconciler,
+  ReconciliationConfigError,
+  collectRecordedOrders,
+  type ReconciliationClient,
+  type ReconciliationReport,
+  type ReconciledAlert,
+  type ReconciledOrder,
+} from "./reconciliation.js";
 export { ServerMetrics, type AlertCounts, type MetricsSnapshot } from "./metrics.js";
 export { parseWebhookPayload, type ProtectiveExitFields, type WebhookPayload } from "./schema.js";
 export { createWebhookServer, PACKAGE_VERSION, type WebhookServerDependencies } from "./server.js";

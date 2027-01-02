@@ -11,7 +11,9 @@ import {
   WebhookInputError,
 } from "./executor.js";
 import type { ProtectiveExit } from "./bracket.js";
-import { AlertLogger } from "./logger.js";
+import { AlertLogger, type AlertLogEntry } from "./logger.js";
+import { AlertReconciler, collectRecordedOrders } from "./reconciliation.js";
+import { handleAuditRequest, isAuditRoute } from "./audit-api.js";
 import { ServerMetrics } from "./metrics.js";
 import { parseWebhookPayload } from "./schema.js";
 
@@ -23,6 +25,7 @@ export interface WebhookServerDependencies {
   deduplicator?: AlertDeduplicator;
   metrics?: ServerMetrics;
   alertLogger?: AlertLogger;
+  reconciler?: AlertReconciler;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, body: object): void {
@@ -61,7 +64,18 @@ export function createWebhookServer(
   const executor = deps.executor ?? new HyperliquidWebhookExecutor(config);
   const deduplicator = deps.deduplicator ?? new AlertDeduplicator(config.dedupeWindowMs);
   const metrics = deps.metrics ?? new ServerMetrics();
-  const alertLogger = deps.alertLogger ?? new AlertLogger(config.alertLogPath);
+  const context = {
+    dryRun: config.dryRun,
+    network: config.testnet ? "testnet" as const : "mainnet" as const,
+    ...(config.accountAddress ? { account: config.accountAddress } : {}),
+  };
+  const sourceLogger = deps.alertLogger ?? new AlertLogger(config.alertLogPath, context);
+  const alertLogger = {
+    log(entry: AlertLogEntry) {
+      return sourceLogger.log({ ...context, ...entry });
+    },
+  };
+  const reconciler = deps.reconciler ?? new AlertReconciler(config);
 
   return createServer(async (req, res) => {
     const url = req.url?.split("?")[0] ?? "/";
@@ -90,6 +104,11 @@ export function createWebhookServer(
     if (req.method === "GET" && url === "/metrics") {
       const snapshot = metrics.snapshot(config, deduplicator.activeCount(), PACKAGE_VERSION);
       sendJson(res, 200, snapshot);
+      return;
+    }
+
+    if (isAuditRoute(req, url)) {
+      await handleAuditRequest(req, res, url, config, sourceLogger, reconciler);
       return;
     }
 
@@ -214,6 +233,11 @@ export function createWebhookServer(
       if (result.dryRun) {
         metrics.record("dryRunExecuted");
       }
+      const candidatePrice = Number(result.midPrice);
+      const referencePrice =
+        result.midPrice !== undefined && Number.isFinite(candidatePrice) && candidatePrice > 0
+          ? candidatePrice
+          : undefined;
       const ts = new Date().toISOString();
       console.log(
         JSON.stringify({
@@ -235,7 +259,15 @@ export function createWebhookServer(
           ...(result.warnings ? { warnings: result.warnings } : {}),
         }),
       );
-      await alertLogger.log({
+      const recordId = await alertLogger.log({
+        orders: collectRecordedOrders({
+          action: result.action,
+          orderResponse: result.orderResponse,
+          position: result.position,
+          protective: Boolean(result.protectiveExits),
+        }),
+        ...(payload.clientOrderId && payload.action !== "cancel_cloid" ? { clientOrderId: payload.clientOrderId } : {}),
+        ...(referencePrice !== undefined ? { referencePrice } : {}),
         ts,
         event: "webhook_executed",
         clientIp,
@@ -254,6 +286,7 @@ export function createWebhookServer(
         ...(result.position ? { position: result.position } : {}),
         ...(result.warnings ? { warnings: result.warnings } : {}),
       });
+      res.setHeader("X-Alert-Record-ID", recordId);
       sendJson(res, 200, { ok: true, dedupeKey: dedupeDecision.key, result });
     } catch (err) {
       const ts = new Date().toISOString();
@@ -286,6 +319,11 @@ export function createWebhookServer(
           code: err.code,
           error: err.message,
           protectiveExits: err.protectiveExits.exits,
+          orders: collectRecordedOrders({
+            action: payload.action,
+            orderResponse: err.orderResponse,
+            protective: true,
+          }),
         });
         sendJson(res, err.statusCode, {
           ok: false,
@@ -392,6 +430,9 @@ export function createWebhookServer(
         symbol: payload.symbol,
         alertId: payload.alertId,
         error: message,
+        ...(!config.dryRun && payload.clientOrderId && payload.action !== "cancel_cloid"
+          ? { clientOrderId: payload.clientOrderId }
+          : {}),
       });
       sendJson(res, 500, { ok: false, error: message });
     }

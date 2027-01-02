@@ -13,6 +13,7 @@ export interface ServerConfig {
   defaultMaxSlippage: number;
   dedupeWindowMs: number;
   alertLogPath?: string;
+  auditSecret?: string;
 }
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
@@ -72,5 +73,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     defaultMaxSlippage: parseNumber(env.DEFAULT_MAX_SLIPPAGE, 0.01, "DEFAULT_MAX_SLIPPAGE"),
     dedupeWindowMs: parseNumber(env.DEDUPE_WINDOW_MS, 60_000, "DEDUPE_WINDOW_MS"),
     alertLogPath: env.ALERT_LOG_PATH?.trim() || undefined,
+    auditSecret: env.AUDIT_SECRET?.trim() || undefined,
   };
 }
